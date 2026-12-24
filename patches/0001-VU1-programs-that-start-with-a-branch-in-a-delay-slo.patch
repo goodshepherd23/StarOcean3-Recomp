@@ -1,0 +1,73 @@
+From 9567d61ac6ae833dcb52d1da0948eb25650f6e02 Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:09:01 -0600
+Subject: [PATCH 1/2] VU1: programs that start with a branch in a delay slot go
+ on in compiled code
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ runtime/src/vu_micro.cpp | 20 +++++++++++++++-----
+ 1 file changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
+index 608301c..64197f3 100644
+--- a/runtime/src/vu_micro.cpp
++++ b/runtime/src/vu_micro.cpp
+@@ -935,7 +935,7 @@ void vu0_yield(std::uint32_t mask) {
+     g_vu0_wait_fn = g_vu0_running_fn;
+ }
+ 
+-void run_fast(int n, std::uint32_t address, const vuops::FlagPipe *initial_pipe = nullptr, bool hand_back = true);
++void run_fast(int n, std::uint32_t address, const vuops::FlagPipe *initial_pipe = nullptr, bool hand_back = true, bool lead_in = false);
+ 
+ std::unordered_map<std::uint64_t, ProgramFn> g_programs;
+ std::unordered_map<std::uint64_t, ProgramFn> g_vu0_programs;
+@@ -2118,7 +2118,8 @@ void run_entry(int unit, std::uint32_t pc) {
+             std::fprintf(stderr, "\n");
+         }
+     }
+-    run_fast(unit, pc);
++    const bool lead_in = unit == 1 && !interpret_only && g_chaining && !g_capture && !g_reference_dry && branch_in_delay_slot(g_vu1_code, 16383u, pc & 16383u);
++    run_fast(unit, pc, nullptr, true, lead_in);
+ }
+ 
+ ProgramFn lookup(std::uint32_t address) {
+@@ -2219,7 +2220,7 @@ bool note_unended(int n, std::uint32_t address) {
+     return true;
+ }
+ 
+-void run_fast(int n, std::uint32_t address, const vuops::FlagPipe *initial_pipe, bool hand_back) {
++void run_fast(int n, std::uint32_t address, const vuops::FlagPipe *initial_pipe, bool hand_back, bool lead_in) {
+     Unit u = unit_of(n);
+     Vu0Regs &r = *u.regs;
+     if (g_scan[n]) scan_flags(n, u.code, u.code_mask + 1);
+@@ -2268,7 +2269,15 @@ void run_fast(int n, std::uint32_t address, const vuops::FlagPipe *initial_pipe,
+     // a read of Q in the bridge is decided as if the interpreter had run the caller too: its divide may be the one in flight
+     u.start = initial_pipe ? g_vu1_entry.pc : address & u.code_mask;
+     u.dynamic_q = n == 1 && !initial_pipe && (g_vu1_entry.pending != nullptr || g_vu1_entry.q_wait != 0 || g_vu1_entry.p_wait != 0);
+-    hand_back = hand_back && initial_pipe;
++    // lead_in: the program's first pair is a branch with another branch in its delay slot, which the compiler leaves out, so the program has
++    // no compiled function at all (Star Ocean 3 starts its heaviest ones that way). Only that start is run here; the compiled code goes on.
++    hand_back = hand_back && (initial_pipe || lead_in);
++    if (lead_in && !initial_pipe) {
++        ready_max = std::max(pipe.q_ready, pipe.p_ready);
++        for (const auto &reg : vf_ready)
++            for (const std::uint32_t ready : reg) ready_max = std::max(ready_max, ready);
++        for (const std::uint32_t ready : vi_ready) ready_max = std::max(ready_max, ready);
++    }
+     std::uint32_t pc = address & u.code_mask, npc = (pc + 8u) & u.code_mask;
+     bool ending = false;
+     UpperOut out;
+@@ -2298,7 +2307,8 @@ void run_fast(int n, std::uint32_t address, const vuops::FlagPipe *initial_pipe,
+             && ready_max <= pipe.t + 1u
+             && pipe.mac_ts[(pipe.mh - 1u) & 7u] + 4u <= pipe.t + 1u && pipe.status_v[(pipe.mh - 1u) & 7u] == r.status
+             && pipe.clip_ts[(pipe.ch - 1u) & 7u] + 4u <= pipe.t + 1u
+-            && !view.old_value_at(u.code + pc)) {
++            && !view.old_value_at(u.code + pc)
++            && !(lead_in && branch_in_delay_slot(u.code, u.code_mask, pc))) {
+             hand_back = false;
+             if (lookup(pc)) {
+                 pipe.flush_q(r);
+-- 
+2.56.1.windows.2
+

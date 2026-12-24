@@ -1,0 +1,284 @@
+From 0da366448c3515d3fafd3f16e3d8b11804bd56ee Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 09:12:09 -0600
+Subject: [PATCH 2/2] Two-disc support for Star Ocean 3: --disc2 answers the
+ game's disc change screen
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                 |   1 +
+ host/main.cpp                  |   5 +-
+ runtime/include/ps2/system.hpp |   1 +
+ runtime/src/disc_swap.cpp      | 130 +++++++++++++++++++++++++++++++++
+ runtime/src/disc_swap.hpp      |  12 +++
+ runtime/src/iop/cdvd.cpp       |   2 +
+ runtime/src/system.cpp         |   7 +-
+ 7 files changed, 156 insertions(+), 2 deletions(-)
+ create mode 100644 runtime/src/disc_swap.cpp
+ create mode 100644 runtime/src/disc_swap.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 8852d1e..831fa58 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -138,6 +138,7 @@ else()
+         runtime/src/hw.cpp
+         runtime/src/cop.cpp
+         runtime/src/disc.cpp
++        runtime/src/disc_swap.cpp
+         runtime/src/disc_folder.cpp
+         runtime/src/disc_bundle.cpp
+         runtime/src/inflate.cpp
+diff --git a/host/main.cpp b/host/main.cpp
+index aa35f18..c060e9d 100644
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -1,3 +1,4 @@
++#include "../runtime/src/disc_swap.hpp"
+ #include "crash.hpp"
+ #include "ps2/crash.hpp"
+ #include "ps2/disc.hpp"
+@@ -119,7 +120,7 @@ std::string disc_serial(const std::string &path) {
+ int usage() {
+     std::fprintf(stderr,
+                  "usage: ps2run [elf] [--arg text]... [--frames n] [--run-ahead 0|1|2] [--ntsc] [--misses file]\n"
+-                 "              [--disc image.iso] [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
++                 "              [--disc image.iso] [--disc2 image.iso] [--memcard card.ps2] [--pal | --ntsc] [--trace-syscalls] [--trace-io] [--trace-threads]\n"
+                  "              [--trace-iop] [--trace-iop-hle] [--frames-dir dir] [--frame-every n] [--frame-at n]...\n"
+                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
+                  "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--widescreen-patches file] [--patches file]\n"
+@@ -912,6 +913,7 @@ int main(int argc, char **argv) {
+         else if (a == "--trace-io") ps2::g_options.trace_io = true;
+         else if (a == "--trace-threads") ps2::g_options.trace_threads = true;
+         else if (a == "--disc" && i + 1 < argc) ps2::g_options.disc_path = argv[++i];
++        else if (a == "--disc2" && i + 1 < argc) ps2::g_options.disc2_path = argv[++i];
+         else if (a == "--game-dir" && i + 1 < argc) given_game_dir = argv[++i];
+         else if (a == "--memcard" && i + 1 < argc) ps2::g_options.memcard_path = argv[++i];
+         else if (a == "--trace-iop") ps2::g_options.trace_iop_modules = true;
+@@ -972,6 +974,7 @@ int main(int argc, char **argv) {
+             std::fprintf(stderr, "[elf] %s\n", why.c_str());
+             return 1;
+         }
++        if (!ps2::g_options.disc2_path.empty() && !ps2::disc_swap::setup(ps2::g_options.disc_path, ps2::g_options.disc2_path)) return 1;
+         args[0] = program;
+         // A location anchor for caches/reports; this path is never opened for disc boot.
+         std::string name = program;
+diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
+index f9c62b2..f20b21a 100644
+--- a/runtime/include/ps2/system.hpp
++++ b/runtime/include/ps2/system.hpp
+@@ -55,6 +55,7 @@ struct Options {
+     int run_ahead = 0;  // 0 (off), 1 or 2 predicted frames
+     std::string misses_path;
+     std::string disc_path;
++    std::string disc2_path;  // --disc2: the other disc of a two-disc game (disc_swap.cpp)
+     bool trace_iop_modules = false;
+     bool trace_iop_hle = false;
+     std::string frames_dir;
+diff --git a/runtime/src/disc_swap.cpp b/runtime/src/disc_swap.cpp
+new file mode 100644
+index 0000000..0e71313
+--- /dev/null
++++ b/runtime/src/disc_swap.cpp
+@@ -0,0 +1,130 @@
++// Star Ocean: Till the End of Time comes on two discs. The game asks for the other one with its disc change screen (map changes, New Game
++// and loading a save made on the other disc all go through it): it waits until the drive's tray was open and is closed again, reads the
++// disc's resource table and looks whether it is the disc it wants. With --disc2 the drive answers that screen by itself: the tray opens,
++// the image the game asks for goes in, and the tray closes once the game has seen it open.
++//
++// The addresses are those of SLUS-20488 / SLUS-20891 (both discs hold the same program); so3-decomp names them (MIT licence):
++// FieldDiscChangeScreen's virtual table, its stage and wanted disc, and the resident archive's table.
++#include "disc_swap.hpp"
++
++#include "ps2/disc.hpp"
++#include "ps2/memory.hpp"
++#include "ps2/system.hpp"
++
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++
++namespace ps2::disc_swap {
++
++namespace {
++
++constexpr std::uint32_t kArchivePointer = 0x001B65E4;   // g_resource_archive
++constexpr std::uint32_t kTableTag = 0x178, kTagValue = 0x34829314;
++constexpr std::uint32_t kDiscEntry = 0x6194;            // resource 1 is only on disc 1, resource 2 only on disc 2
++constexpr std::uint32_t kScreenTable = 0x0015BBB0, kScreenTable2 = 0x0015BC24;  // the screen's two virtual tables, at +0 and +0x90
++constexpr std::uint32_t kStage = 0x9C8, kWanted = 0x9CA, kScreenSize = 0xA00;
++constexpr int kStageWaitOpen = 8;
++constexpr int kReadTime = 90;    // refreshes the message is left on screen before the tray opens
++constexpr int kLookEvery = 15;   // refreshes between two searches for the screen
++
++std::string g_paths[2];
++int g_current = 0;
++bool g_on = false, g_open = false;
++std::uint32_t g_screen = 0;
++int g_wait = 0, g_look = 0;
++
++std::uint32_t word(std::uint32_t at) {
++    std::uint32_t v = 0;
++    if (at <= kRamSize - 4) std::memcpy(&v, g_ram + at, 4);
++    return v;
++}
++
++bool is_screen(std::uint32_t at) { return at <= kRamSize - kScreenSize && word(at) == kScreenTable && word(at + 0x90) == kScreenTable2; }
++
++std::uint32_t find_screen() {
++    for (std::uint32_t at = 0x100000; at <= kRamSize - kScreenSize; at += 16)
++        if (is_screen(at)) return at;
++    return 0;
++}
++
++// 0 or 1: the disc whose table the game holds; -1 when it holds none.
++int disc_in_memory() {
++    const std::uint32_t archive = word(kArchivePointer) & 0x1FFFFFFFu;
++    if (!archive || archive > kRamSize - 0x10000 || word(archive + kTableTag) != kTagValue) return -1;
++    const bool one = (word(archive + kDiscEntry) & 0x00FFFFFFu) != 0, two = (word(archive + kDiscEntry + 4) & 0x00FFFFFFu) != 0;
++    return one == two ? -1 : two;
++}
++
++// 0 or 1 from the boot file's name, -1 for another game's disc.
++int disc_number() {
++    if (disc::find("cdrom0:\\SLUS_204.88;1")) return 0;
++    if (disc::find("cdrom0:\\SLUS_208.91;1")) return 1;
++    return -1;
++}
++
++bool insert(int which) {
++    if (which == g_current) return true;
++    if (!disc::open(g_paths[which])) {
++        std::fprintf(stderr, "[disc] cannot open disc %d: %s\n", which + 1, g_paths[which].c_str());
++        disc::open(g_paths[g_current]);
++        return false;
++    }
++    g_current = which;
++    std::fprintf(stderr, "[disc] disc %d is in the drive\n", which + 1);
++    return true;
++}
++
++}
++
++bool setup(const std::string &first, const std::string &second) {
++    const int a = disc_number();
++    if (!disc::open(second)) {
++        std::fprintf(stderr, "[disc] cannot open the second disc image %s\n", second.c_str());
++        return false;
++    }
++    const int b = disc_number();
++    if (!disc::open(first)) return false;
++    if (a < 0 || b < 0 || a == b) {
++        std::fprintf(stderr, "[disc] --disc and --disc2 must be the two discs of Star Ocean: Till the End of Time (found %d and %d)\n", a + 1, b + 1);
++        return false;
++    }
++    g_paths[a] = first;
++    g_paths[b] = second;
++    g_current = a;
++    g_on = true;
++    return true;
++}
++
++bool tray_open() { return g_open; }
++
++void vblank() {
++    if (!g_on) return;
++    if (g_screen && !is_screen(g_screen)) g_screen = 0, g_open = false, g_wait = 0;
++    if (!g_screen) {
++        if (++g_look < kLookEvery) return;
++        g_look = 0;
++        g_screen = find_screen();
++        if (!g_screen) return;
++    }
++    if (static_cast<std::int8_t>(g_ram[g_screen + kStage]) != kStageWaitOpen) {
++        g_open = false;  // the game has seen the open tray, or is not there yet
++        g_wait = 0;
++        return;
++    }
++    if (g_open || ++g_wait < kReadTime) return;
++    g_wait = 0;
++    const int wanted = static_cast<std::int8_t>(g_ram[g_screen + kWanted]);
++    if ((wanted == 0 || wanted == 1) && insert(wanted)) g_open = true;
++}
++
++void after_load() {
++    if (!g_on) return;
++    g_screen = 0;
++    g_open = false;
++    g_wait = 0;
++    const int which = disc_in_memory();
++    if (which >= 0) insert(which);
++}
++
++}
+diff --git a/runtime/src/disc_swap.hpp b/runtime/src/disc_swap.hpp
+new file mode 100644
+index 0000000..19dd577
+--- /dev/null
++++ b/runtime/src/disc_swap.hpp
+@@ -0,0 +1,12 @@
++#pragma once
++#include <string>
++
++// The second disc of a two-disc game (--disc2), see disc_swap.cpp.
++namespace ps2::disc_swap {
++
++bool setup(const std::string &first, const std::string &second);  // before the game starts, with `first` open; false: not the two discs
++void vblank();       // once a refresh, on the emulation thread
++void after_load();   // a save state was loaded: the disc its game was using goes into the drive
++bool tray_open();    // what sceCdStatus reports
++
++}
+diff --git a/runtime/src/iop/cdvd.cpp b/runtime/src/iop/cdvd.cpp
+index bada392..6b9c94f 100644
+--- a/runtime/src/iop/cdvd.cpp
++++ b/runtime/src/iop/cdvd.cpp
+@@ -1,6 +1,7 @@
+ #include "kernel.hpp"
+ #include "sif.hpp"
+ 
++#include "../disc_swap.hpp"
+ #include "ps2/disc.hpp"
+ 
+ #include "checkpoint.hpp"
+@@ -512,6 +513,7 @@ void install_cdvd() {
+ }
+ 
+ std::uint32_t cd_status() {
++    if (disc_swap::tray_open()) return 0x01u;  // SCECdStatShellOpen
+     // Only reads keep these N commands outstanding. An open stream can sit full between transfers.
+     const auto method = sif::held_method(0x80000595u);
+     const bool reading = g_cd.busy || method == 0x01 || method == 0x09 || method == 0x0D;
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index a79af89..792c751 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -1,4 +1,5 @@
+ #include "dmac.hpp"
++#include "disc_swap.hpp"
+ #include "dispatch_cache.hpp"
+ #include "gs/gif.hpp"
+ #include "vif.hpp"
+@@ -420,6 +421,7 @@ void vblank() {
+         return;
+     }
+     crash::test_poll(crash::Thread::Game);
++    disc_swap::vblank();
+     // Offline EE cache preparation: capture only explicitly requested frames.
+     // Disabled for normal runs; the filenames retain the frame and address so
+     // a headless preparer can associate each image with the scripted input.
+@@ -780,7 +782,10 @@ void machine_state(state::Stream &s) {
+     iop::state(s);
+     sif::state(s);
+     s.tag("end");
+-    if (s.loading() && !s.transient()) invalidate_window_instances();
++    if (s.loading() && !s.transient()) {
++        invalidate_window_instances();
++        disc_swap::after_load();
++    }
+ }
+ 
+ bool save_state(const std::string &path) {
+-- 
+2.56.1.windows.2
+

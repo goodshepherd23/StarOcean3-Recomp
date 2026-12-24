@@ -1,0 +1,106 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "Star Ocean: Till the End of Time",
+  "repo": "goodshepherd23/StarOcean3-Recomp",
+  "inputs": [
+    {
+      "id": "disc1",
+      "label": "Disc 1",
+      "help": "USA release, serial SLUS-20488, as one full .iso.",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso"
+          ]
+        }
+      ],
+      "check": {
+        "iso9660": "SLUS_204.88",
+        "ids": [
+          "SLUS-20488"
+        ]
+      }
+    },
+    {
+      "id": "disc2",
+      "label": "Disc 2",
+      "help": "USA release, serial SLUS-20891, as one full .iso.",
+      "role": "disc",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "iso"
+          ]
+        }
+      ],
+      "check": {
+        "iso9660": "SLUS_208.91",
+        "ids": [
+          "SLUS-20891"
+        ]
+      }
+    }
+  ],
+  "prepare": {
+    "program": [
+      "StarOcean3.cmd"
+    ],
+    "args": [
+      "--prepare",
+      "--disc1={input:disc1}",
+      "--disc2={input:disc2}",
+      "--data={data}"
+    ],
+    "label": "Recompiling and building the game from your discs",
+    "done": [
+      "{data}/engine/build/native-so3/ps2run.exe",
+      "{data}/built.json"
+    ]
+  },
+  "start": {
+    "program": [
+      "StarOcean3.cmd"
+    ],
+    "args": [
+      "--play",
+      "--disc1={input:disc1}",
+      "--disc2={input:disc2}",
+      "--data={data}"
+    ]
+  },
+  "saves": [
+    "{data}/saves"
+  ],
+  "folders": {
+    "saves": [
+      {
+        "path": "{data}/saves"
+      }
+    ],
+    "logs": [
+      {
+        "path": "{data}/logs"
+      }
+    ]
+  },
+  "actions": [
+    {
+      "id": "logs",
+      "label": "Logs",
+      "open": "logs"
+    }
+  ],
+  "exit_codes": {
+    "120": "The game isn't built yet. Set it up again from your two disc images on the game's page.",
+    "121": "A disc image is missing. Choose both discs again on the game's page."
+  },
+  "system": {
+    "windows": {
+      "version": "10"
+    }
+  }
+}
