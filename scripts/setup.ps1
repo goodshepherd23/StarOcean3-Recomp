@@ -16,7 +16,9 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $Root = Split-Path -Parent $PSScriptRoot
-$Commit = '4bc82dfdae37c9716e25231d1ee52fb0d2b2bcb5'
+. (Join-Path $PSScriptRoot 'stamp.ps1')
+$stamp = Get-Stamp $Root
+$Commit = $stamp.Split(' ')[0]
 
 function Step($at, $text) { Write-Host ('progress ' + ([double]$at).ToString('0.00', [Globalization.CultureInfo]::InvariantCulture) + ' ' + $text) }
 
@@ -50,13 +52,11 @@ function Test-Disc($path, $boot, $what) {
 Step 0.00 'Checking the disc images'
 $Disc1 = Test-Disc $Disc1 'SLUS_204.88' 'disc 1'
 $Disc2 = Test-Disc $Disc2 'SLUS_208.91' 'disc 2'
-if ($Data -match '[;%]') { throw "The folder $Data has a ; or % in its name, which the build tools cannot use." }
 New-Item -ItemType Directory -Force $Data, (Join-Path $Data 'logs') | Out-Null
 $free = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($Data))).AvailableFreeSpace
 $Engine = Join-Path $Data 'engine'
 $stampFile = Join-Path $Engine 'so3-stamp.txt'
 $patches = @(Get-ChildItem -LiteralPath (Join-Path $Root 'patches') -Filter '*.patch' | Sort-Object Name)
-$stamp = (@($Commit) + @($patches | ForEach-Object { (Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash })) -join ' '
 $have = (Test-Path -LiteralPath $stampFile) -and ((Get-Content -LiteralPath $stampFile -Raw).Trim() -eq $stamp)
 if (-not $have -and $free -lt 5GB) { throw ('Setup needs about 5 GB free on that drive; {0:0.0} GB are free.' -f ($free / 1GB)) }
 
@@ -66,7 +66,9 @@ if (-not $have) {
   if (Test-Path -LiteralPath $new) { Remove-Item -LiteralPath $new -Recurse -Force }
   New-Item -ItemType Directory $new | Out-Null
   Invoke-WebRequest -UseBasicParsing "https://github.com/exoteric33/ps2-native-recomp/archive/$Commit.zip" -OutFile $zip
-  & "$env:SystemRoot\System32\tar.exe" -xf $zip -C $new --strip-components 1
+  # relative names: tar.exe cannot take every letter in its arguments; -m because some drives refuse file times
+  Push-Location -LiteralPath $Data
+  try { & "$env:SystemRoot\System32\tar.exe" -xmf engine.zip -C engine-new --strip-components 1 } finally { Pop-Location }
   if ($LASTEXITCODE -ne 0) { throw 'Unpacking ps2-native-recomp failed.' }
   Remove-Item -LiteralPath $zip
   if (Test-Path -LiteralPath $Engine) {
@@ -99,15 +101,23 @@ $game = Join-Path $Engine 'games\so3'
 New-Item -ItemType Directory -Force $game | Out-Null
 if (-not (Test-Path -LiteralPath "$game\entries.txt")) { Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'entries.txt') "$game\entries.txt" }
 
+# The build script keeps the image and program of an earlier setup when it finds them: this one may use another image.
+# disc.iso is only a second name of the player's file, or not there.
+foreach ($old in "$game\disc.iso", "$game\disc") { if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force } }
+$builtFile = Join-Path $Data 'built.json'
+if (Test-Path -LiteralPath $builtFile) { Remove-Item -LiteralPath $builtFile }   # written again when this setup is through
+
 Step 0.32 'Translating and building the game (several minutes)'
 # The engine's own env.ps1 leaves only its tools and Windows on the PATH. It runs in a child so this process keeps its environment.
 $log = Join-Path $Data 'logs\build.log'
 $child = @'
 $ErrorActionPreference = 'Continue'
+try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}
 . (Join-Path $env:SO3_TOOLS 'env.ps1') -Quiet -Keep 'PS2_JOBS','SO3_ENGINE','SO3_DISC1'
 Set-Location -LiteralPath $env:SO3_ENGINE
 $at = 0.32
-& bash.exe scripts/port.sh so3 ($env:SO3_DISC1 -replace '\\','/') --native-only --no-explore 2>&1 | ForEach-Object {
+$env:SO3_DISC1 = $env:SO3_DISC1 -replace '\\','/'
+& bash.exe -c 'exec bash scripts/port.sh so3 \"$SO3_DISC1\" --native-only --no-explore' 2>&1 | ForEach-Object {
   $l = "$_"; $l
   if ($l -match '^\[(\d+)/(\d+)\]') { $f = [int]$matches[1] / [int]$matches[2]; $n = [Math]::Round(0.33 + 0.27 * $f, 2); if ($n -ne $at) { $at = $n; "progress $($n.ToString([Globalization.CultureInfo]::InvariantCulture)) Building the game" } }
 }
@@ -119,6 +129,7 @@ $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
 if ($LASTEXITCODE -ne 0) { throw "The build failed; see $log" }
 $exe = Join-Path $Engine 'build\native-so3\ps2run.exe'
 if (-not (Test-Path -LiteralPath $exe)) { throw "The build made no program; see $log" }
+if (Test-Path -LiteralPath "$game\disc.iso") { Remove-Item -LiteralPath "$game\disc.iso" -Force }   # the game plays from the player's own file
 
 # The warm-up. It only fills the translation cache: when it fails or runs out of time, the game translates the rest while it is played.
 $warmMark = Join-Path $Engine 'so3-warm.txt'
@@ -156,6 +167,6 @@ if (-not (Test-Path -LiteralPath $warmMark)) {
 & "$Tools\llvm-mingw\bin\clang.exe" -O2 -municode -mwindows -static (Join-Path $PSScriptRoot 'starter.c') -o (Join-Path $Root 'StarOcean3.exe')
 if ($LASTEXITCODE -ne 0) { Write-Host 'StarOcean3.exe could not be made; StarOcean3.cmd works the same.' }
 
-$json = @{ disc1 = $Disc1; disc2 = $Disc2; engine = $Commit } | ConvertTo-Json
-[IO.File]::WriteAllText((Join-Path $Data 'built.json'), $json)
+$json = @{ disc1 = $Disc1; disc2 = $Disc2; engine = $stamp } | ConvertTo-Json
+[IO.File]::WriteAllText($builtFile, $json)
 Step 1.00 'Done'

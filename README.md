@@ -12,6 +12,7 @@ This port adds, as patches in `patches/`:
 
 - **Both discs at once.** When the game asks for the other disc, it is inserted for you.
 - **A large speed-up in 3D scenes**: vector programs that start in a branch's delay slot now stay in compiled code.
+- **More patience when saving a state** while a virus scanner still holds the last one.
 
 ## Play
 
@@ -32,6 +33,9 @@ StarOcean3.cmd
 Setup downloads its own compiler and tools (nothing has to be installed) and takes about ten minutes. Keep the two images where they
 are; the game reads them while you play. Press **F1** in the game for controls, resolution, widescreen and sound. Saves are in
 `data\saves`, logs in `data\logs`.
+
+The folder must be on a local drive, without `;`, `%`, `[` or `]` in its path. After an update of this package, run setup again;
+saves are kept.
 
 The first time you save, the game offers to format the empty memory card: choose **Yes**.
 

@@ -1,7 +1,7 @@
 From 0da366448c3515d3fafd3f16e3d8b11804bd56ee Mon Sep 17 00:00:00 2001
 From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 09:12:09 -0600
-Subject: [PATCH 2/2] Two-disc support for Star Ocean 3: --disc2 answers the
+Subject: [PATCH 2/3] Two-disc support for Star Ocean 3: --disc2 answers the
  game's disc change screen
 
 Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
@@ -279,6 +279,3 @@ index a79af89..792c751 100644
  }
  
  bool save_state(const std::string &path) {
--- 
-2.56.1.windows.2
-

@@ -1,0 +1,94 @@
+From d8f6a52cb35277b8c51fac7d215f1673b08c865e Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 10:01:41 -0600
+Subject: [PATCH 3/3] Star Ocean 3 discs: search for the change screen in
+ slices, keep the new disc when loading a state saved during the check; wait
+ longer for a scanner before giving up on a file
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ runtime/include/ps2/os.hpp |  5 +++--
+ runtime/src/disc_swap.cpp  | 25 ++++++++++++++++---------
+ 2 files changed, 19 insertions(+), 11 deletions(-)
+
+diff --git a/runtime/include/ps2/os.hpp b/runtime/include/ps2/os.hpp
+index 79f4061..e39473b 100644
+--- a/runtime/include/ps2/os.hpp
++++ b/runtime/include/ps2/os.hpp
+@@ -212,9 +212,10 @@ inline bool replace_file(const std::string &target, const void *data, std::size_
+     static const bool cut = !env("PS2_TEST_CUT_BEFORE_RENAME").empty();
+     if (cut) std::_Exit(3);
+     // On Windows a virus scanner often opens a file that was just written for a moment, and the rename then fails with "the file
+-    // is used by another process" (seen with a 45 MB save state); it is tried again for up to a second.
++    // is used by another process" (seen with a 45 MB save state); it is tried again for up to eight seconds
++    // (one was too short for a scanner that read the whole file).
+     std::string failed;
+-    for (int attempt = 0; attempt < 20; ++attempt) {
++    for (int attempt = 0; attempt < 160; ++attempt) {
+         if (attempt) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+         if (move_replacing(temp, target, &failed)) return true;
+     }
+diff --git a/runtime/src/disc_swap.cpp b/runtime/src/disc_swap.cpp
+index 0e71313..ef72537 100644
+--- a/runtime/src/disc_swap.cpp
++++ b/runtime/src/disc_swap.cpp
+@@ -26,13 +26,15 @@ constexpr std::uint32_t kScreenTable = 0x0015BBB0, kScreenTable2 = 0x0015BC24;
+ constexpr std::uint32_t kStage = 0x9C8, kWanted = 0x9CA, kScreenSize = 0xA00;
+ constexpr int kStageWaitOpen = 8;
+ constexpr int kReadTime = 90;    // refreshes the message is left on screen before the tray opens
+-constexpr int kLookEvery = 15;   // refreshes between two searches for the screen
++constexpr int kStageCheckFirst = 9, kStageCheckLast = 11;  // the tray is closed again and the game looks at the new disc
++constexpr std::uint32_t kLookFrom = 0x100000, kLookSlice = 0x200000;  // memory is searched for the screen 2 MB per refresh, all of it in 16
+ 
+ std::string g_paths[2];
+ int g_current = 0;
+ bool g_on = false, g_open = false;
+ std::uint32_t g_screen = 0;
+-int g_wait = 0, g_look = 0;
++int g_wait = 0;
++std::uint32_t g_look = kLookFrom;  // where the next slice starts
+ 
+ std::uint32_t word(std::uint32_t at) {
+     std::uint32_t v = 0;
+@@ -42,8 +44,8 @@ std::uint32_t word(std::uint32_t at) {
+ 
+ bool is_screen(std::uint32_t at) { return at <= kRamSize - kScreenSize && word(at) == kScreenTable && word(at + 0x90) == kScreenTable2; }
+ 
+-std::uint32_t find_screen() {
+-    for (std::uint32_t at = 0x100000; at <= kRamSize - kScreenSize; at += 16)
++std::uint32_t find_screen(std::uint32_t from, std::uint32_t to) {
++    for (std::uint32_t at = from; at < to && at <= kRamSize - kScreenSize; at += 16)
+         if (is_screen(at)) return at;
+     return 0;
+ }
+@@ -102,9 +104,8 @@ void vblank() {
+     if (!g_on) return;
+     if (g_screen && !is_screen(g_screen)) g_screen = 0, g_open = false, g_wait = 0;
+     if (!g_screen) {
+-        if (++g_look < kLookEvery) return;
+-        g_look = 0;
+-        g_screen = find_screen();
++        g_screen = find_screen(g_look, g_look + kLookSlice);
++        g_look = g_look + kLookSlice < kRamSize ? g_look + kLookSlice : kLookFrom;
+         if (!g_screen) return;
+     }
+     if (static_cast<std::int8_t>(g_ram[g_screen + kStage]) != kStageWaitOpen) {
+@@ -120,10 +121,16 @@ void vblank() {
+ 
+ void after_load() {
+     if (!g_on) return;
+-    g_screen = 0;
+     g_open = false;
+     g_wait = 0;
+-    const int which = disc_in_memory();
++    g_look = kLookFrom;
++    g_screen = find_screen(kLookFrom, kRamSize);
++    int which = disc_in_memory();
++    if (g_screen) {
++        // saved while the game was checking the disc just put in: its table is still the other disc's
++        const int stage = static_cast<std::int8_t>(g_ram[g_screen + kStage]), wanted = static_cast<std::int8_t>(g_ram[g_screen + kWanted]);
++        if (stage >= kStageCheckFirst && stage <= kStageCheckLast && (wanted == 0 || wanted == 1)) which = wanted;
++    }
+     if (which >= 0) insert(which);
+ }
+ 
