@@ -111,7 +111,7 @@ Step 0.32 'Translating and building the game (several minutes)'
 # The engine's own env.ps1 leaves only its tools and Windows on the PATH. It runs in a child so this process keeps its environment.
 $log = Join-Path $Data 'logs\build.log'
 $child = @'
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Continue'; $ProgressPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = New-Object Text.UTF8Encoding $false } catch {}
 . (Join-Path $env:SO3_TOOLS 'env.ps1') -Quiet -Keep 'PS2_JOBS','SO3_ENGINE','SO3_DISC1'
 Set-Location -LiteralPath $env:SO3_ENGINE
