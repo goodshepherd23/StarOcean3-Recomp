@@ -1,19 +1,21 @@
-# v0.1.0
+# v0.2.0
 
-First release.
+Built-in cheats, written in C++. Choose the new fourth entry, **Cheats**, on the title beside Battle Trophies, or press F1 while
+playing. Everything is off at first; with everything off the game runs as in v0.1.0.
 
-Checked on Windows 11 x64 (RTX 4060) with undub disc images, in scripted runs without a window:
+Infinite HP, MP and Fury; enemies start with 1 HP; EXP and Fol per battle x1 to x32; Max Fol; infinite items; save anywhere; all
+cheats off. The choices are kept in `data\saves\keys.ini`, not in your save file.
 
-- setup from the package: disc check, downloads, translation, build
-- intro movie, title, New Game, first dialogue, camp menu, the first hotel (corridors, transporters, lobby, lounge)
-- saving to and loading from the memory card
-- starting or loading with disc 2 in: the game asks for disc 1 and gets it
-- the battle simulator in the lounge: a whole battle with attacks, special attacks, symbology and gauges, to its end (lost)
-- 1x and 3x resolution with the PCSX2 renderer
+**Updating:** run setup again with your two discs (about ten minutes). Saves and settings are kept.
 
-One short start in a real window: 60 pictures a second, and sound reached the sound device (nobody has listened to it yet).
+Checked on Windows 11 x64 in scripted runs of the real game:
 
-The first battle can run slowly for about 20 seconds while its code is translated; after that it is kept.
+- the title entry in 4:3 and 16:9, opening the list, changing lines, going back
+- infinite HP, MP and Fury in a simulator battle; HP turned on and off in the middle of it
+- EXP and Fol x32: the results screen shows the multiplied amounts
+- infinite items in the menu and in battle, Max Fol, saving away from a save point
+- quick states made with a cheat on and loaded with it off
+- everything off: the same battle pictures as v0.1.0, byte for byte
 
-Not checked yet: a won battle and its rewards, real controllers, the disc 1 to disc 2 change in the story, anything after the
-battle simulator.
+Not checked yet: the cheats in fights of the story, against bosses and with a party of three; "Enemies start with 1 HP" in a real
+field fight (it was tried in a simulator battle marked as an ordinary one); real controllers; anything after the first hotel.

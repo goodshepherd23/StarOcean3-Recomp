@@ -13,6 +13,7 @@ This port adds, as patches in `patches/`:
 - **Both discs at once.** When the game asks for the other disc, it is inserted for you.
 - **A large speed-up in 3D scenes**: vector programs that start in a branch's delay slot now stay in compiled code.
 - **More patience when saving a state** while a virus scanner still holds the last one.
+- **Built-in cheats**, written in C++: a fourth title entry, *Cheats*, opens a list. Everything is off until you turn it on.
 
 ## Play
 
@@ -38,6 +39,24 @@ The folder must be on a local drive, without `;`, `%`, `[` or `]` in its path. A
 saves are kept.
 
 The first time you save, the game offers to format the empty memory card: choose **Yes**.
+
+## Cheats
+
+Choose **Cheats** on the title, beside Battle Trophies, or press **F1** while playing and open Cheats. Left and right change a
+line, Circle (or Esc) goes back.
+
+| Line | What it does |
+| --- | --- |
+| Infinite HP / MP / Fury | Your party's HP, MP and Fury (the game shows it as Guts) stay full in battle. HP also stops all damage |
+| Enemies start with 1 HP | Ordinary fights only; story and tutorial fights stay as they are |
+| EXP per battle, Fol per battle | x1 to x32 |
+| Max Fol | Your money stays at 99,999,999 |
+| Infinite items | Using an item in the menu or in battle does not use it up |
+| Save anywhere | Card > Save works away from save points |
+
+The choices are kept in `data\saves\keys.ini`, not in your save file. What a cheat already gave you (Fol, EXP) stays after you turn
+it off and is saved with the game, so keep a separate save if you want a clean one. Turn **Infinite HP** off for a fight the story
+wants you to lose. There is no place to type CodeBreaker codes.
 
 ## State of the port
 

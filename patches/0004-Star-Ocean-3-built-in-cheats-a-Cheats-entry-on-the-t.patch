@@ -1,0 +1,2022 @@
+From 7e1921d227ed428cabc934a59c1da08ae37a5556 Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 10:59:13 -0600
+Subject: [PATCH 4/4] Star Ocean 3: built-in cheats, a Cheats entry on the
+ title and a page in the quick menu
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                 |  16 +-
+ host/keymap.cpp                |   9 +
+ host/keymap.hpp                |   2 +
+ host/main.cpp                  |  13 +-
+ host/quickmenu.cpp             |  92 +++++-
+ host/quickmenu.hpp             |  21 +-
+ host/title_label.cpp           | 142 +++++++++
+ host/title_label.hpp           |  14 +
+ host/window.cpp                |  62 +++-
+ runtime/src/cheats.cpp         | 560 +++++++++++++++++++++++++++++++++
+ runtime/src/cheats.hpp         |  55 ++++
+ runtime/src/dispatch.cpp       |   3 +
+ runtime/src/system.cpp         |  16 +
+ tests/cheats_test.cpp          | 440 ++++++++++++++++++++++++++
+ tests/quickmenu_input_test.cpp |  77 ++++-
+ 15 files changed, 1501 insertions(+), 21 deletions(-)
+ create mode 100644 host/title_label.cpp
+ create mode 100644 host/title_label.hpp
+ create mode 100644 runtime/src/cheats.cpp
+ create mode 100644 runtime/src/cheats.hpp
+ create mode 100644 tests/cheats_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 831fa58..3599db4 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -139,6 +139,7 @@ else()
+         runtime/src/cop.cpp
+         runtime/src/disc.cpp
+         runtime/src/disc_swap.cpp
++        runtime/src/cheats.cpp
+         runtime/src/disc_folder.cpp
+         runtime/src/disc_bundle.cpp
+         runtime/src/inflate.cpp
+@@ -362,6 +363,13 @@ if(NOT EMSCRIPTEN)
+     if(WIN32)
+         target_link_libraries(ps2savetest PRIVATE synchronization)
+     endif()
++    # Star Ocean 3's built-in cheats on made-up game memory: ninja ps2cheatstest
++    add_executable(ps2cheatstest EXCLUDE_FROM_ALL tests/cheats_test.cpp)
++    target_include_directories(ps2cheatstest PRIVATE runtime/src)
++    target_link_libraries(ps2cheatstest PRIVATE ps2runtime)
++    if(WIN32)
++        target_link_libraries(ps2cheatstest PRIVATE synchronization)
++    endif()
+     # which graphics chips get the draw program without wgpu's run-time checks by default (no game, no graphics): ninja ps2trustedtest
+     add_executable(ps2trustedtest EXCLUDE_FROM_ALL tests/trusted_shader.cpp)
+     target_include_directories(ps2trustedtest PRIVATE runtime/src)
+@@ -1184,7 +1192,7 @@ if(PS2_GENERATED)
+         find_package(SDL2 QUIET)
+     endif()
+     if(SDL2_FOUND AND NOT EMSCRIPTEN)
+-        target_sources(ps2run PRIVATE host/window.cpp host/mic.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
++        target_sources(ps2run PRIVATE host/window.cpp host/mic.cpp host/keymap.cpp host/quickmenu.cpp host/title_label.cpp host/stretch.cpp)
+         target_compile_definitions(ps2run PRIVATE PS2_WINDOW)
+         if(WIN32 AND PS2_WIN_STATIC AND TARGET SDL2::SDL2-static)
+             target_link_libraries(ps2run PRIVATE SDL2::SDL2-static)
+@@ -1215,7 +1223,7 @@ if(PS2_GENERATED)
+             set_target_properties(ps2run PROPERTIES WIN32_EXECUTABLE ON)
+         endif()
+         # the game controller path tested with SDL's virtual controllers, no game needed: ninja -C build/native-<game> ps2padtest
+-        add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp host/window.cpp host/mic.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
++        add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp host/window.cpp host/mic.cpp host/keymap.cpp host/quickmenu.cpp host/title_label.cpp host/stretch.cpp)
+         target_include_directories(ps2padtest PRIVATE runtime/src)
+         target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2)
+         # the keys.ini widescreen line, no game and no window needed: ninja -C build/native-<game> ps2keymapwidescreentest
+@@ -1227,7 +1235,7 @@ if(PS2_GENERATED)
+         target_include_directories(ps2videofiltertest PRIVATE runtime/src host)
+         target_link_libraries(ps2videofiltertest PRIVATE ps2runtime SDL2::SDL2)
+         # the quick menu's Sound page: volume, keys.ini lines, moving through it (tests/audio_menu.py runs it): ninja ps2audiomenutest
+-        add_executable(ps2audiomenutest EXCLUDE_FROM_ALL tests/audio_menu_test.cpp host/window.cpp host/mic.cpp host/keymap.cpp host/quickmenu.cpp host/stretch.cpp)
++        add_executable(ps2audiomenutest EXCLUDE_FROM_ALL tests/audio_menu_test.cpp host/window.cpp host/mic.cpp host/keymap.cpp host/quickmenu.cpp host/title_label.cpp host/stretch.cpp)
+         target_include_directories(ps2audiomenutest PRIVATE runtime/src host)
+         target_link_libraries(ps2audiomenutest PRIVATE ps2runtime SDL2::SDL2)
+         # the folding of repeated log lines, no game and no window needed: ninja ps2logfoldtest
+@@ -1241,7 +1249,7 @@ if(PS2_GENERATED)
+         add_executable(ps2slowhinttest EXCLUDE_FROM_ALL tests/slow_hint_test.cpp host/quickmenu.cpp)
+         target_include_directories(ps2slowhinttest PRIVATE host)
+         # the quick menu controls page, 3s countdown capture, defaults popup, and K+M vs controller isolation
+-        add_executable(ps2quickmenuinputtest EXCLUDE_FROM_ALL tests/quickmenu_input_test.cpp host/quickmenu.cpp host/keymap.cpp)
++        add_executable(ps2quickmenuinputtest EXCLUDE_FROM_ALL tests/quickmenu_input_test.cpp host/quickmenu.cpp host/title_label.cpp host/keymap.cpp)
+         target_include_directories(ps2quickmenuinputtest PRIVATE runtime/src host)
+         target_link_libraries(ps2quickmenuinputtest PRIVATE ps2runtime SDL2::SDL2)
+     endif()
+diff --git a/host/keymap.cpp b/host/keymap.cpp
+index 968acc6..8efa6df 100644
+--- a/host/keymap.cpp
++++ b/host/keymap.cpp
+@@ -186,6 +186,8 @@ const char *bilinear_word(int mode) {
+ }
+ std::string with_bilinear(const std::string &file_text, int mode) { return with_line(file_text, "bilinear", std::string("bilinear = ") + bilinear_word(mode)); }
+ 
++std::string with_cheats(const std::string &file_text, const std::string &cheats) { return with_line(file_text, "cheats", "cheats = " + cheats); }
++
+ std::string with_volume(const std::string &file_text, int percent) { return with_line(file_text, "volume", "volume = " + std::to_string(percent)); }
+ std::string with_mute(const std::string &file_text, bool on) { return with_line(file_text, "mute", std::string("mute = ") + (on ? "on" : "off")); }
+ std::string with_mute_background(const std::string &file_text, bool on) {
+@@ -545,6 +547,10 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+             else bad("bilinear is auto, off, smooth or sharp, ignored");
+             continue;
+         }
++        if (name == "cheats") {
++            config.cheats = value;
++            continue;
++        }
+         if (name == "volume") {
+             char *tail = nullptr;
+             const long v = std::strtol(value.c_str(), &tail, 10);
+@@ -721,6 +727,9 @@ std::string default_file_text() {
+         "\n# Widescreen: on shows a 16:9 picture (with the game's widescreen patch, when it has one), off the console's 4:3. The quick\n"
+         "# menu (F1) switches it while the game runs and writes it here. Without this line the game's own setting is used.\n"
+         "# widescreen = on\n"
++        "\n# Star Ocean 3's built-in cheats; the title's Cheats list and the quick menu (F1, Cheats) write them here. off, or some of these\n"
++        "# with commas: hp, mp, fury, enemy_hp, exp x2 (to x32), fol x2 (to x32), max_fol, items, save.\n"
++        "# cheats = off\n"
+         "\n# The sound; the quick menu (F1, Sound) changes these while the game runs and writes them here. volume: 0 to 100 percent, 100 is\n"
+         "# the game's own loudness. mute_in_background: silent while another window is in front. sound_device: default, or a device's\n"
+         "# name as the menu wrote it. sound_when_slow: stretched (no gaps when the game runs slow) or as_it_comes (with gaps);\n"
+diff --git a/host/keymap.hpp b/host/keymap.hpp
+index 62d2f26..782cad3 100644
+--- a/host/keymap.hpp
++++ b/host/keymap.hpp
+@@ -64,6 +64,7 @@ struct Config {
+     int widescreen = -1;       // the quick menu's widescreen switch: 1 on (16:9), 0 off (4:3), -1 when the file has no 'widescreen' line
+     int deinterlace = 0;       // 0 auto (an interlaced picture's two fields blended), 1 off (the field alone), 2 blend (three lines of each picture)
+     int bilinear = -1;         // the soft and crisp looks' filter: -1 auto (as the look says), 0 off (nearest), 1 smooth, 2 sharp
++    std::string cheats;        // the built-in cheats that are on (runtime/src/cheats.cpp), as the line says them; "" when the file has no 'cheats' line
+     // the quick menu's Sound page (host/sound_out.hpp)
+     int volume = 100;               // percent; 100 is the game's own loudness
+     bool mute = false;
+@@ -99,6 +100,7 @@ const char *bilinear_word(int mode);
+ std::string with_bilinear(const std::string &file_text, int mode);
+ 
+ // the same for the lines of the quick menu's Sound page
++std::string with_cheats(const std::string &file_text, const std::string &cheats);
+ std::string with_volume(const std::string &file_text, int percent);
+ std::string with_mute(const std::string &file_text, bool on);
+ std::string with_mute_background(const std::string &file_text, bool on);
+diff --git a/host/main.cpp b/host/main.cpp
+index c060e9d..fc4aeb2 100644
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -1,3 +1,5 @@
++#include "../runtime/src/cheats.hpp"
++#include "../runtime/src/cheats.hpp"
+ #include "../runtime/src/disc_swap.hpp"
+ #include "crash.hpp"
+ #include "ps2/crash.hpp"
+@@ -124,7 +126,8 @@ int usage() {
+                  "              [--trace-iop] [--trace-iop-hle] [--frames-dir dir] [--frame-every n] [--frame-at n]...\n"
+                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
+                  "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--widescreen-patches file] [--patches file]\n"
+-                 "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--game-dir dir]\n");
++                 "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--game-dir dir]\n"
++                 "              [--cheats hp,mp,fury,enemy_hp,exp x4,fol x4,max_fol,items,save]\n");
+     return 2;
+ }
+ 
+@@ -914,6 +917,13 @@ int main(int argc, char **argv) {
+         else if (a == "--trace-threads") ps2::g_options.trace_threads = true;
+         else if (a == "--disc" && i + 1 < argc) ps2::g_options.disc_path = argv[++i];
+         else if (a == "--disc2" && i + 1 < argc) ps2::g_options.disc2_path = argv[++i];
++        else if (a == "--cheats" && i + 1 < argc) {  // Star Ocean 3's built-in ones, instead of the 'cheats' line of keys.ini
++            std::vector<std::string> unknown;
++            ps2::cheats::set_from_text(argv[++i], unknown);
++            for (const std::string &name : unknown) std::fprintf(stderr, "[cheats] there is no cheat '%s'\n", name.c_str());
++            if (!unknown.empty()) return usage();
++            ps2::cheats::g_locked = true;
++        }
+         else if (a == "--game-dir" && i + 1 < argc) given_game_dir = argv[++i];
+         else if (a == "--memcard" && i + 1 < argc) ps2::g_options.memcard_path = argv[++i];
+         else if (a == "--trace-iop") ps2::g_options.trace_iop_modules = true;
+@@ -975,6 +985,7 @@ int main(int argc, char **argv) {
+             return 1;
+         }
+         if (!ps2::g_options.disc2_path.empty() && !ps2::disc_swap::setup(ps2::g_options.disc_path, ps2::g_options.disc2_path)) return 1;
++        ps2::cheats::setup();
+         args[0] = program;
+         // A location anchor for caches/reports; this path is never opened for disc boot.
+         std::string name = program;
+diff --git a/host/quickmenu.cpp b/host/quickmenu.cpp
+index 0450189..88bd277 100644
+--- a/host/quickmenu.cpp
++++ b/host/quickmenu.cpp
+@@ -107,13 +107,13 @@ constexpr const char *kFont[95] = {
+     "..... ..... .#... #.#.# ...#. ..... ..... .....",  // ~
+ };
+ 
+-constexpr int kEntries = 17;
++constexpr int kEntries = 18;
+ constexpr Command kCommands[kEntries] = {Command::resume,      Command::save,     Command::load,       Command::look,       Command::renderer,
+                                          Command::scale,       Command::tex_pack, Command::sharp_2d, Command::deinterlace, Command::bilinear,   Command::overscan,
+-                                         Command::widescreen,  Command::fullscreen, Command::sound,   Command::keys,       Command::change_keys,
++                                         Command::widescreen,  Command::fullscreen, Command::sound,   Command::cheats,     Command::keys,       Command::change_keys,
+                                          Command::quit};
+ // the program's key for the same thing, shown dim at the right end of the entry
+-constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "", "", "", "", "", "F11", "", "", "", ""};
++constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "", "", "", "", "", "F11", "", "", "", "", ""};
+ constexpr int kTableRows = 10, kTableRowsMin = 6;  // lines of the binding table shown at once (fewer in a low window); the table scrolls
+ constexpr int kMainPageChars = 48, kKeysPageChars = 64;
+ constexpr int kRoomForRows = 19;  // the main page's letters are chosen as if it had this many rows, so they stay the same with 14 or 19
+@@ -247,6 +247,10 @@ std::string entry_text(int i, const Values &v, bool quit_armed, bool usable) {
+         return std::string("Widescreen:  < ") + (v.widescreen ? "16:9" : "4:3") + " >";
+     case Command::fullscreen: return std::string("Full screen: ") + (v.fullscreen ? "on" : "off");
+     case Command::sound: return v.mute ? "Sound: muted" : "Sound: volume " + std::to_string(v.volume) + "%";
++    case Command::cheats: {
++        const auto on = std::count_if(v.cheat_rows.begin(), v.cheat_rows.end(), [](const Values::CheatRow &r) { return r.on; });
++        return "Cheats: " + (on ? std::to_string(on) + " on" : std::string("off"));
++    }
+     case Command::keys: return "Show keys";
+     case Command::change_keys: return "Change keys";
+     case Command::quit: return quit_armed ? "Really quit?  Enter / Cross again" : "Quit the game";
+@@ -279,6 +283,7 @@ void Menu::set_tex_pack_row(bool shown) {
+ 
+ bool Menu::visible(int entry) const {
+     if (kCommands[entry] == Command::tex_pack) return tex_pack_row_;
++    if (kCommands[entry] == Command::cheats) return cheats_ > 0;
+     return picture_entries_ || !classic_only(kCommands[entry]);
+ }
+ 
+@@ -290,6 +295,7 @@ bool Menu::usable(int entry) const {
+ 
+ int Menu::count() const {
+     if (page_ == Page::sound) return kSoundRowCount + 1;
++    if (page_ == Page::cheats) return cheats_ + 2;  // and "All cheats off", "Back"
+     if (page_ != Page::keys) return kEntries;
+     return header_rows() + table_rows() + footer_rows();
+ }
+@@ -367,7 +373,7 @@ void Menu::fit() {
+ }
+ 
+ bool Menu::back() {
+-    if (page_ == Page::main) return false;
++    if (page_ == Page::main || cheats_only_) return false;
+     if (defaults_popup_) {
+         defaults_popup_cancel();
+         return true;
+@@ -381,6 +387,7 @@ bool Menu::back() {
+ 
+ void Menu::open() {
+     open_ = true;
++    cheats_only_ = false;
+     quit_armed_ = false;
+     page_ = Page::main;
+     stop_capture();
+@@ -390,6 +397,13 @@ void Menu::open() {
+     selected_ = 0;  // always starts on Resume, so a second press of the key that opened it gives the game back
+ }
+ 
++void Menu::open_cheats() {
++    open();
++    main_selected_ = 0;
++    page_ = Page::cheats;
++    cheats_only_ = true;
++}
++
+ void Menu::move(int delta) {
+     if (defaults_popup_) {
+         defaults_popup_choice_ = (defaults_popup_choice_ + (delta != 0 ? 1 : 0)) % 2;
+@@ -428,10 +442,15 @@ Command Menu::choose() {
+         back();
+         return Command::none;
+     }
++    if (page_ == Page::cheats) {
++        if (selected_ < cheats_) return Command::cheat;
++        if (selected_ == cheats_) return Command::cheats_off;
++        return back() ? Command::none : Command::resume;
++    }
+     const Command c = kCommands[selected_];
+-    if (c == Command::change_keys || c == Command::sound) {
++    if (c == Command::change_keys || c == Command::sound || c == Command::cheats) {
+         main_selected_ = selected_;
+-        page_ = c == Command::sound ? Page::sound : Page::keys;
++        page_ = c == Command::sound ? Page::sound : c == Command::cheats ? Page::cheats : Page::keys;
+         selected_ = 0;
+         top_ = 0;
+         stop_capture();
+@@ -459,6 +478,7 @@ Command Menu::side(int delta) {
+         return Command::none;
+     }
+     if (page_ == Page::sound) return selected_ < kSoundRowCount ? kSoundRows[selected_] : Command::none;
++    if (page_ == Page::cheats) return selected_ < cheats_ ? Command::cheat : Command::none;
+     const Command c = kCommands[selected_];
+     return c == Command::look || c == Command::renderer || c == Command::scale || c == Command::sharp_2d || c == Command::deinterlace ||
+                    c == Command::bilinear || c == Command::overscan || c == Command::widescreen || c == Command::fullscreen ||
+@@ -498,6 +518,13 @@ bool Menu::select_at(int x, int y) {
+         else return false;
+         return true;
+     }
++    if (page_ == Page::cheats) {
++        if (entry_h_ <= 0 || x < entry_x_ || x >= entry_x_ + entry_w_) return false;
++        if (y >= rows_y_ && y < rows_y_ + cheats_ * entry_h_) selected_ = (y - rows_y_) / entry_h_;
++        else if (y >= footer_y_ && y < footer_y_ + 2 * entry_h_) selected_ = cheats_ + (y - footer_y_) / entry_h_;
++        else return false;
++        return true;
++    }
+     int shown_entries = 0;
+     for (int i = 0; i < kEntries; ++i)
+         if (visible(i)) ++shown_entries;
+@@ -781,7 +808,60 @@ void Menu::draw_sound(int window_width, int window_height, const Values &values,
+     c.text(text_x, y, s, kHint, kDim);
+ }
+ 
++void Menu::draw_cheats(int window_width, int window_height, const Values &values, Picture &out) {
++    static const std::string kTitleText = "Cheats", kHint = "Left / right: change     Esc / Circle: back";
++    const int pad = 8, bar_pad = 5, value_col = 28, rows = std::min(cheats_, static_cast<int>(values.cheat_rows.size()));
++    const int chars = 58;
++    const int units_w = 2 * pad + 2 * bar_pad + chars * 6;
++    const PageSize page = page_size(window_width, window_height, {units_w, 238, 14, rows + 2, 0, 0, 1, 2});
++    const int s = page.letters, row_h = page.row, text_dy = page.text_y();
++    out.width = units_w * s;
++    out.height = page.height;
++    out.x = std::max(0, (window_width - out.width) / 2);
++    out.y = std::max(0, (window_height - out.height) / 2);
++    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, kPanel);
++    Canvas c{out};
++    const int frame = std::max(1, s / 2);
++    c.fill(0, 0, out.width, frame, kFrame);
++    c.fill(0, out.height - frame, out.width, frame, kFrame);
++    c.fill(0, 0, frame, out.height, kFrame);
++    c.fill(out.width - frame, 0, frame, out.height, kFrame);
++    const int text_x = (pad + bar_pad) * s, inner_w = out.width - 2 * pad * s, value_x = text_x + value_col * 6 * s;
++    int y = page.space.edge * s;
++    c.text(text_x, y, s, kTitleText, kTitle);
++    y += page.space.title * s;
++    c.fill(pad * s, y, inner_w, std::max(1, s / 2), kFrame);
++    y += page.space.after_line * s;
++    entry_x_ = out.x + pad * s;
++    entry_w_ = inner_w;
++    entry_h_ = row_h;
++    rows_y_ = out.y + y;
++    const auto row = [&](int index, const std::string &label, const std::string &value, std::uint32_t color) {
++        const bool lit = index == selected_;
++        if (lit) c.fill(pad * s, y, inner_w, row_h, kBar);
++        c.text(text_x, y + text_dy, s, label, lit ? kBarText : kText);
++        if (!value.empty()) c.text(value_x, y + text_dy, s, "< " + value + " >", lit ? kBarText : color);
++        y += row_h;
++    };
++    for (int i = 0; i < rows; ++i) row(i, values.cheat_rows[i].label, values.cheat_rows[i].value, values.cheat_rows[i].on ? kTitle : kDim);
++    y += page.space.gap * s;
++    footer_y_ = out.y + y;
++    row(cheats_, "All cheats off", "", kText);
++    row(cheats_ + 1, "Back", "", kText);
++    y += page.space.before_line * s;
++    c.fill(pad * s, y, inner_w, std::max(1, s / 2), kFrame);
++    y += page.space.below_line * s;
++    const std::string help = selected_ < rows ? values.cheat_rows[selected_].help : selected_ == cheats_ ? "Everything as the game was made." : "";
++    c.text(text_x, y, s, help, kTitle);
++    y += page.space.print * s;
++    c.text(text_x, y, s, kHint, kDim);
++}
++
+ void Menu::draw(int window_width, int window_height, const Values &values, Picture &out) {
++    if (page_ == Page::cheats) {
++        draw_cheats(window_width, window_height, values, out);
++        return;
++    }
+     if (page_ == Page::sound) {
+         draw_sound(window_width, window_height, values, out);
+         return;
+diff --git a/host/quickmenu.hpp b/host/quickmenu.hpp
+index 9b71f49..8c91680 100644
+--- a/host/quickmenu.hpp
++++ b/host/quickmenu.hpp
+@@ -20,7 +20,10 @@ enum class Command {
+     key_edit,           // controls page: the highlighted cell waits for input (capturing() is true)
+     key_defaults,       // controls page: confirmed restore defaults from modal popup
+     sound,              // the main menu's entry that opens the Sound page (the menu switches page by itself)
+-    volume, mute, mute_background, sound_device, sound_slow  // the Sound page's rows
++    volume, mute, mute_background, sound_device, sound_slow,  // the Sound page's rows
++    cheats,             // the main menu's entry that opens the Cheats page
++    cheat,              // a row of it (cheat_row() says which)
++    cheats_off          // its last row but Back: all of them off
+ };
+ 
+ enum class CaptureColumn : std::uint8_t { None = 0, KeyboardMouse = 1, Controller = 2 };
+@@ -58,6 +61,12 @@ struct Values {
+     };
+     std::vector<KeyRow> key_rows;
+     std::string key_note;
++    // the Cheats page: one line per cheat
++    struct CheatRow {
++        std::string label, value, help;
++        bool on = false;
++    };
++    std::vector<CheatRow> cheat_rows;
+     // the Sound page
+     int volume = 100;              // percent
+     bool mute = false, mute_background = false;
+@@ -117,6 +126,11 @@ public:
+     // The mouse on the volume's bar, as the last drawing put it: the percent under the pointer, -1 when it is not on the bar. While the
+     // button is held (`dragging`) only the x counts and the ends stop it.
+     int volume_at(int x, int y, bool dragging) const;
++    // --- the Cheats page of a game that has some ---
++    void set_cheats(int rows) { cheats_ = rows; }  // how many; 0: the menu has no such entry
++    void open_cheats();                        // opens this page alone (from the game's title): back() then closes the menu
++    bool on_cheats_page() const { return page_ == Page::cheats; }
++    int cheat_row() const { return page_ == Page::cheats && selected_ < cheats_ ? selected_ : -1; }
+     void draw(int window_width, int window_height, const Values &values, Picture &out);
+     // the main page's size with so many rows (the test asks for more than there are today)
+     static MainSize main_size(int window_width, int window_height, int rows);
+@@ -132,8 +146,10 @@ private:
+     bool usable(int entry) const;
+     bool visible(int entry) const;
+     bool quit_armed_ = false;  // Quit was chosen once; the next Enter ends the game, anything else takes it back
+-    enum class Page { main, keys, sound } page_ = Page::main;
++    enum class Page { main, keys, sound, cheats } page_ = Page::main;
+     int main_selected_ = 0;    // the main page's highlight while another page is shown
++    int cheats_ = 0;
++    bool cheats_only_ = false;
+     int input_mode_ = 0;       // 0 KeyboardMouse, 1 Controller
+     int key_rows_ = 0, top_ = 0;  // controls page: number of binding actions, first action row shown
+     int table_shown_ = 10;     // binding rows that fit in the window
+@@ -149,6 +165,7 @@ private:
+     int count() const;         // lines that can be highlighted on the current page
+     void draw_keys(int window_width, int window_height, const Values &values, Picture &out);
+     void draw_sound(int window_width, int window_height, const Values &values, Picture &out);
++    void draw_cheats(int window_width, int window_height, const Values &values, Picture &out);
+     int header_y_ = 0, rows_y_ = 0, footer_y_ = 0;
+     int km_col_x_ = 0, km_col_w_ = 0, pad_col_x_ = 0, pad_col_w_ = 0;
+     int cap_x_ = 0, cap_y_ = 0, cap_w_ = 0, cap_h_ = 0;
+diff --git a/host/title_label.cpp b/host/title_label.cpp
+new file mode 100644
+index 0000000..9fa7c72
+--- /dev/null
++++ b/host/title_label.cpp
+@@ -0,0 +1,142 @@
++#include "title_label.hpp"
++
++#include <algorithm>
++#include <cmath>
++#include <numbers>
++
++namespace title_label {
++namespace {
++
++// Places are the game's: a picture of 640 x 448, the word's first letter at kLeft on the line kBase.
++constexpr double kWidth = 640, kHeight = 448, kLeft = 514, kBase = 367.7, kWord = 62, kCap = 17;
++constexpr double kPen = 0.92;                     // half a stroke's width
++constexpr double kShadowX = 6, kShadowY = 8;      // the second, dim word behind
++constexpr double kShadow = 0.3;
++
++struct Line {
++    double x0, y0, x1, y1;
++};
++
++// The strokes, y upwards from the base line.
++const std::vector<Line> &strokes() {
++    static const std::vector<Line> all = [] {
++        std::vector<Line> out;
++        double at = 0;
++        const auto line = [&](double x0, double y0, double x1, double y1) { out.push_back({at + x0, y0, at + x1, y1}); };
++        const auto arc = [&](double cx, double cy, double rx, double ry, double from, double to) {
++            const int n = std::max(4, static_cast<int>(std::abs(to - from) / 15));
++            const auto point = [&](int i) { return (from + (to - from) * i / n) * std::numbers::pi / 180; };
++            for (int i = 0; i < n; ++i)
++                line(cx + rx * std::cos(point(i)), cy + ry * std::sin(point(i)), cx + rx * std::cos(point(i + 1)), cy + ry * std::sin(point(i + 1)));
++        };
++        arc(6.4, 8.5, 5.4, 7.6, 48, 312);  // C
++        at = 14;                           // h
++        line(1, 0, 1, 17);
++        arc(4.6, 8, 3.6, 3.7, 180, 0);
++        line(8.2, 8, 8.2, 0);
++        at = 25;                           // e
++        arc(4.9, 6, 4, 5.3, 4, 318);
++        line(0.9, 6.4, 8.9, 6.4);
++        at = 36.2;                         // a
++        line(7.4, 0, 7.4, 8.4);
++        arc(4.4, 8.3, 3, 3.1, 0, 150);
++        arc(4, 3.4, 3.1, 2.8, 80, 290);
++        line(4.5, 6.2, 7.4, 6.8);
++        line(5.1, 0.8, 7.4, 2.4);
++        at = 46.9;                         // t
++        line(2.8, 15, 2.8, 3);
++        arc(5.3, 3, 2.5, 2.3, 180, 285);
++        line(0.4, 11.4, 5.8, 11.4);
++        at = 54.2;                         // s
++        arc(4.1, 8.6, 2.9, 2.8, 35, 270);
++        arc(4.1, 3.3, 3.1, 2.5, 90, -145);
++        return out;
++    }();
++    return all;
++}
++
++double distance(const Line &l, double x, double y) {
++    const double dx = l.x1 - l.x0, dy = l.y1 - l.y0, len = dx * dx + dy * dy;
++    const double t = len > 0 ? std::clamp(((x - l.x0) * dx + (y - l.y0) * dy) / len, 0.0, 1.0) : 0;
++    return std::hypot(x - l.x0 - t * dx, y - l.y0 - t * dy);
++}
++
++struct Mask {
++    double sx = 0, sy = 0;  // window pixels per unit of the letters
++    int width = 0, height = 0, margin = 0;
++    std::vector<float> cover;  // 0 to 1: the word and its shadow
++};
++
++// made once for a size and kept: the word is drawn anew at every step of its glow
++const Mask &mask(double sx, double sy) {
++    static Mask kept[2];
++    static int next = 0;
++    for (const Mask &m : kept)
++        if (m.sx == sx && m.sy == sy) return m;
++    Mask &m = kept[next];
++    next ^= 1;
++    m.sx = sx;
++    m.sy = sy;
++    m.margin = static_cast<int>(std::ceil(2 * std::max(sx, sy)));
++    m.width = static_cast<int>(std::ceil((kWord + kShadowX) * sx)) + 2 * m.margin;
++    m.height = static_cast<int>(std::ceil((kCap + kShadowY) * sy)) + 2 * m.margin;
++    std::vector<float> word(static_cast<std::size_t>(m.width) * m.height);
++    const double per_pixel = std::sqrt(sx * sy);
++    for (int j = 0; j < m.height; ++j)
++        for (int i = 0; i < m.width; ++i) {
++            const double x = (i + 0.5 - m.margin) / sx, y = kCap - (j + 0.5 - m.margin) / sy;
++            double d = 1e9;
++            for (const Line &l : strokes()) d = std::min(d, distance(l, x, y));
++            word[static_cast<std::size_t>(j) * m.width + i] = static_cast<float>(std::clamp((kPen - d) * per_pixel + 0.5, 0.0, 1.0));
++        }
++    m.cover = word;
++    const int ox = static_cast<int>(std::lround(kShadowX * sx)), oy = static_cast<int>(std::lround(kShadowY * sy));
++    for (int j = oy; j < m.height; ++j)
++        for (int i = ox; i < m.width; ++i) {
++            const float behind = word[static_cast<std::size_t>(j - oy) * m.width + i - ox] * static_cast<float>(kShadow);
++            float &c = m.cover[static_cast<std::size_t>(j) * m.width + i];
++            c += (1 - c) * behind;
++        }
++    return m;
++}
++
++}  // namespace
++
++void draw(int window_width, int window_height, bool picture_wide, bool game_wide, int alpha, bool selected, int pulse, quickmenu::Picture &out, double crop) {
++    const double aspect = picture_wide ? 16.0 / 9.0 : 4.0 / 3.0;
++    const double w = std::min<double>(window_width, window_height * aspect), h = w / aspect;
++    const double zoom = 1 / (1 - 2 * crop), kx = w / kWidth * zoom, ky = h / kHeight * zoom, squeeze = game_wide ? 0.75 : 1.0, size = selected ? 1.1 : 1.0;
++    const double left = 320 + (kLeft - 320) * squeeze;
++    const Mask &m = mask(kx * squeeze * size, ky * size);
++    out.width = m.width;
++    out.height = m.height;
++    out.x = static_cast<int>(std::lround(window_width / 2.0 + (left - kWidth / 2) * kx)) - m.margin;
++    out.y = static_cast<int>(std::lround(window_height / 2.0 + (kBase - kHeight / 2) * ky - kCap * m.sy)) - m.margin;
++    const double glow = selected ? 0.5 + 0.5 * std::cos(pulse * 2 * std::numbers::pi / 64) : 0;
++    const auto shade = [&](int from, int to) { return static_cast<std::uint32_t>(from + (to - from) * glow); };
++    const std::uint32_t color = selected ? shade(200, 105) | shade(218, 160) << 8 | shade(250, 240) << 16 : 0xF0F0F0u;
++    out.width = std::max(0, std::min(m.width, static_cast<int>(std::lround((window_width + w) / 2)) - out.x));  // not past the picture
++    out.rgba.resize(static_cast<std::size_t>(out.width) * out.height);
++    for (int y = 0; y < out.height; ++y)
++        for (int x = 0; x < out.width; ++x)
++            out.rgba[static_cast<std::size_t>(y) * out.width + x] =
++                color | static_cast<std::uint32_t>(m.cover[static_cast<std::size_t>(y) * m.width + x] * static_cast<float>(alpha) + 0.5f) << 24;
++}
++
++void lay_over(const quickmenu::Picture &below, const quickmenu::Picture &top, quickmenu::Picture &out) {
++    if (!below.width || !top.width) {
++        out = below.width ? below : top;
++        return;
++    }
++    out.x = std::min(below.x, top.x);
++    out.y = std::min(below.y, top.y);
++    out.width = std::max(below.x + below.width, top.x + top.width) - out.x;
++    out.height = std::max(below.y + below.height, top.y + top.height) - out.y;
++    out.rgba.assign(static_cast<std::size_t>(out.width) * out.height, 0);
++    for (const quickmenu::Picture *p : {&below, &top})
++        for (int y = 0; y < p->height; ++y)
++            std::copy_n(p->rgba.begin() + static_cast<std::ptrdiff_t>(y) * p->width, p->width,
++                        out.rgba.begin() + static_cast<std::ptrdiff_t>(y + p->y - out.y) * out.width + p->x - out.x);
++}
++
++}  // namespace title_label
+diff --git a/host/title_label.hpp b/host/title_label.hpp
+new file mode 100644
+index 0000000..2977318
+--- /dev/null
++++ b/host/title_label.hpp
+@@ -0,0 +1,14 @@
++#pragma once
++#include "quickmenu.hpp"
++
++// "Cheats", the word the port adds to Star Ocean 3's title menu (runtime/src/cheats.cpp), drawn over the game's picture. The letters are
++// strokes made here to go with the game's thin ones; nothing of the game's own pictures is used.
++namespace title_label {
++
++// The window's size, whether the picture in it is 16:9, whether the game itself draws for a wide screen, how the word looks now, and the
++// part of the picture cut off at each side (the classic renderer's overscan crop).
++void draw(int window_width, int window_height, bool picture_wide, bool game_wide, int alpha, bool selected, int pulse, quickmenu::Picture &out, double crop = 0);
++// Both in one picture, `top` over `below`; either may be empty.
++void lay_over(const quickmenu::Picture &below, const quickmenu::Picture &top, quickmenu::Picture &out);
++
++}
+diff --git a/host/window.cpp b/host/window.cpp
+index 735efdf..5d99693 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -80,6 +80,8 @@
+ #include "keymap.hpp"
+ #include "mic.hpp"
+ #include "quickmenu.hpp"
++#include "title_label.hpp"
++#include "../runtime/src/cheats.hpp"
+ #include "slow_hint.hpp"
+ #include "ps2/card_wait.hpp"
+ #include "ps2/crash.hpp"
+@@ -720,6 +722,11 @@ void load_keys() {
+     g_keys.look = g_look;
+     apply_video_options();
+     remember_keys_time();
++    if (!ps2::cheats::g_locked) {
++        std::vector<std::string> unknown;
++        ps2::cheats::set_from_text(config.cheats, unknown);
++        for (const std::string &name : unknown) std::fprintf(stderr, "[cheats] %s: there is no cheat '%s', ignored\n", g_keys_path.c_str(), name.c_str());
++    }
+     std::fprintf(stderr, "[keys] %s: %s%zu problem%s; mouse stick %s\n", g_keys_path.c_str(), have ? "read, " : "defaults, ", problems.size(),
+                  problems.size() == 1 ? "" : "s", g_keys.mouse_stick == 0 ? "off" : g_keys.mouse_stick == 1 ? "left" : "right");
+     apply_mouse_mode();
+@@ -1159,10 +1166,25 @@ void show_panel(const quickmenu::Picture *p) {
+ #endif
+ }
+ 
++std::vector<quickmenu::Values::CheatRow> cheat_rows() {
++    namespace cheats = ps2::cheats;
++    std::vector<quickmenu::Values::CheatRow> rows;
++    if (!cheats::available()) return rows;
++    for (int i = 0; i < cheats::kCount; ++i) {
++        const std::string value = cheats::value_text(i);
++        rows.push_back({cheats::label(i), value, cheats::help(i), value != "off" && value != "x1"});
++    }
++    return rows;
++}
++
++ps2::cheats::TitleLabel g_title_word;  // the title screen's fourth word as it is drawn now
++bool g_title_word_wide = false;        // and the picture's shape it was drawn for
++
+ // Makes the panel (the menu, or the note after it) for the window's size and hands it to the one who draws (or takes it away).
+ void menu_paint(bool show_again = true) {
+     if (show_again) g_menu_redraw = true;
+-    g_overlay_on = g_menu.is_open() || !g_note_text.empty();
++    const ps2::cheats::TitleLabel word = g_menu.is_open() ? ps2::cheats::TitleLabel{} : g_title_word;
++    g_overlay_on = g_menu.is_open() || !g_note_text.empty() || word.alpha;
+     if (!g_overlay_on) {
+         if (g_gpu_present) show_panel(nullptr);
+         return;
+@@ -1205,9 +1227,21 @@ void menu_paint(bool show_again = true) {
+         v.sound_as_it_comes = g_pipe && !g_pipe->stretch();
+         v.slow_locked = g_slow_locked;
+         v.sound_note = g_sound_note;
++        v.cheat_rows = cheat_rows();
+         g_menu.draw(w, h, v, g_menu_picture);
+     } else {
+-        quickmenu::Menu::draw_note(w, h, g_note_text, g_menu_picture);
++        quickmenu::Picture note, label;
++        if (!g_note_text.empty()) quickmenu::Menu::draw_note(w, h, g_note_text, note);
++        g_title_word_wide = ps2::g_options.widescreen;
++        constexpr double kCropped[] = {0, 0.03, 0.05, 0.07, 0.10};
++        const double crop = g_gpu_present && !ps2::gs::backend_on() ? kCropped[g_overscan] : 0;
++        if (word.alpha) title_label::draw(w, h, g_title_word_wide, word.wide, word.alpha, word.selected, word.pulse, label, crop);
++        title_label::lay_over(label, note, g_menu_picture);
++        if (!g_menu_picture.width) {
++            g_overlay_on = false;
++            if (g_gpu_present) show_panel(nullptr);
++            return;
++        }
+     }
+     const quickmenu::Picture &p = g_menu_picture;
+     if (g_gpu_present) {
+@@ -1254,13 +1288,15 @@ void menu_show_again() {
+     SDL_RenderPresent(g_renderer);
+ }
+ 
+-void open_menu(const char *why) {
++void open_menu(const char *why, bool cheats_page = false) {
+     if (g_menu.is_open()) return;
+     reload_keys_if_changed();
+     g_note_text.clear();
+     g_key_note.clear();
+     g_volume_drag = false;
+-    g_menu.open();
++    g_menu.set_cheats(ps2::cheats::available() ? ps2::cheats::kCount : 0);
++    if (cheats_page) g_menu.open_cheats();
++    else g_menu.open();
+     g_menu.set_picture_entries(!ps2::gs::backend_on());
+     g_menu.set_bilinear_entry(look_filters());
+     g_menu.set_renderer_entry(ps2::gs::offered_backend() && g_gpu_present);
+@@ -1675,6 +1711,15 @@ void menu_command(quickmenu::Command c, int step) {
+         }
+         break;
+     }
++    case Command::cheats: break;  // (the menu has switched to its Cheats page)
++    case Command::cheat:
++    case Command::cheats_off:
++        if (c == Command::cheats_off) ps2::cheats::all_off();
++        else if (g_menu.cheat_row() >= 0) ps2::cheats::step(g_menu.cheat_row(), step);
++        g_keys.cheats = ps2::cheats::text();
++        if (!ps2::cheats::g_locked) rewrite_keys_file([](const std::string &t) { return keymap::with_cheats(t, g_keys.cheats); }, "cheats");
++        std::fprintf(stderr, "[cheats] now: %s\n", g_keys.cheats.c_str());
++        break;
+     case Command::sound: list_sound_devices(); break;  // (the menu has switched to its Sound page)
+     case Command::volume: set_volume(ps2sound::volume_step(g_keys.volume, step)); break;
+     case Command::mute:
+@@ -1809,7 +1854,8 @@ bool menu_event(const SDL_Event &e) {
+         case SDL_SCANCODE_UP: case SDL_SCANCODE_W: move(-1); break;
+         case SDL_SCANCODE_DOWN: case SDL_SCANCODE_S: move(1); break;
+         case SDL_SCANCODE_LEFT: case SDL_SCANCODE_A: case SDL_SCANCODE_RIGHT: case SDL_SCANCODE_D:
+-            if (e.key.repeat && g_menu.on_sound_page() && g_menu.side() != Command::volume) break;  // a held key runs through the volume, not through devices
++            if (e.key.repeat && g_menu.on_sound_page() && g_menu.side() != Command::volume) break;
++            if (e.key.repeat && g_menu.on_cheats_page()) break;  // a held key runs through the volume, not through devices
+             side(k == SDL_SCANCODE_LEFT || k == SDL_SCANCODE_A ? -1 : 1);
+             break;
+         case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: case SDL_SCANCODE_SPACE:
+@@ -2027,6 +2073,11 @@ void poll() {
+     const auto after_events = ps2::hitch::on() ? ps2::hitch::Clock::now() : ps2::hitch::Clock::time_point{};
+     for (int port = 0; port < ps2::pad_count(); ++port) poll_port(port);
+     show_notice();
++    if (ps2::cheats::take_open_request()) open_menu("Cheats on the title", true);
++    if (const ps2::cheats::TitleLabel word = ps2::cheats::title_label(); !(word == g_title_word) || (word.alpha && ps2::g_options.widescreen != g_title_word_wide)) {
++        g_title_word = word;
++        if (!g_menu.is_open()) menu_paint(false);
++    }
+     g_gain.set(wanted_gain());  // (the window may have come to the front or left it)
+     if (g_menu_redraw) menu_show_again();
+     if (ps2::hitch::on() && ps2::hitch::ms_since(after_events) > ps2::hitch::threshold_ms() / 3)
+@@ -2803,6 +2854,7 @@ void watchdog() {
+ #endif
+ 
+ int run_window(const std::function<int()> &emulate) {
++    ps2::cheats::enable_title();
+ #ifdef _WIN32
+     // The graphics start compiles the shaders: about 4 s with DXC on the test laptop (7 s without an answer from the window), 37 s with FXC
+     // on a weak PC (Tekken 5's log). Windows marks a window "not responding" after 5 s, so it runs as the cache loading does
+diff --git a/runtime/src/cheats.cpp b/runtime/src/cheats.cpp
+new file mode 100644
+index 0000000..be69dde
+--- /dev/null
++++ b/runtime/src/cheats.cpp
+@@ -0,0 +1,560 @@
++// Built-in cheats for Star Ocean: Till the End of Time (SLUS-20488 / SLUS-20891; both discs hold the same program and modules).
++//
++// Everything here writes the game's data, never its code: the title menu compares the main program with a clean copy and stops for good on
++// a difference, and the translated code would not see a changed word anyway. Each write first checks that the memory holds what it should
++// (the module that is loaded, an object's table, a record's checksum) and does nothing otherwise. Records with checksums are sealed again.
++// Pointers are followed anew every time, nothing in the heap keeps its place.
++#include "cheats.hpp"
++
++#include "ps2/disc.hpp"
++#include "ps2/generated.hpp"
++#include "ps2/memory.hpp"
++#include "ps2/system.hpp"
++
++#include <algorithm>
++#include <atomic>
++#include <bit>
++#include <cctype>
++#include <cstdio>
++#include <cstring>
++
++namespace ps2::cheats {
++
++bool g_keep_items = false;
++bool g_locked = false;
++
++namespace {
++
++struct Info {
++    const char *name, *label, *help;
++    int values;  // 2: off and on; more: x1, x2, x4 ...
++};
++constexpr Info kInfo[kCount] = {
++    {"hp", "Infinite HP", "No damage to your party. Turn off for fights you must lose", 2},
++    {"mp", "Infinite MP", "MP is filled up all the time in battle.", 2},
++    {"fury", "Infinite Fury", "The Fury gauge stays at 100% in battle.", 2},
++    {"enemy_hp", "Enemies start with 1 HP", "Ordinary fights only. Story and tutorial fights stay as is", 2},
++    {"exp", "EXP per battle", "Multiplies the EXP of every enemy you beat.", 6},
++    {"fol", "Fol per battle", "Multiplies the Fol of every enemy you beat.", 6},
++    {"max_fol", "Max Fol", "99,999,999 Fol. The money stays in your save.", 2},
++    {"items", "Infinite items", "Using an item does not use it up. Selling still does.", 2},
++    {"save", "Save anywhere", "Opens Save in the menu. Keep a second save as well.", 2},
++};
++
++std::atomic<int> g_value[kCount];
++int g_now[kCount];        // this refresh's, on the emulation thread
++bool g_available = false;
++
++std::uint32_t pointer(std::uint32_t v, std::uint32_t size) {
++    v &= 0x1FFFFFFFu;
++    return v >= 0x100000u && !(v & 3u) && v <= kRamSize - size ? v : 0;
++}
++
++float f32(std::uint32_t at) { return std::bit_cast<float>(ld32(at)); }
++void put(std::uint32_t at, float v) { st32(at, std::bit_cast<std::uint32_t>(v)); }
++
++enum Module { kNone, kField, kBattle, kBoot };
++int module() {
++    const std::uint32_t n = ld32(0x001DD384);
++    return ld32(0x001DD380) == 0x336F574Du && n <= 3 ? static_cast<int>(n) : kNone;  // "MWo3" and the module's number
++}
++
++// one of the program's 16 resident objects, by its number; 0 when it is not there
++std::uint32_t resident(std::uint32_t key, std::uint32_t size) {
++    for (std::uint32_t i = 0; i < 16; ++i)
++        if (ld32(0x001CA250 + 4 * i) == key) return pointer(ld32(0x001CA210 + 4 * i), size);
++    return 0;
++}
++
++// --- EXP and Fol: the battle adds up what the beaten enemies give; the part that was added since the last look is multiplied ---
++
++constexpr std::int64_t kMostReward = 9999999;
++
++struct Total {
++    bool known = false;
++    std::uint32_t block = 0, words[2] = {};  // the battle's block, and its two words at the last refresh
++    std::int64_t base = 0, raw = 0;          // the total as it stands, and the last one the game itself wrote
++};
++Total g_totals[2];
++
++struct Reading {
++    std::uint32_t words[2];
++    std::int64_t value;
++    bool valid;
++};
++
++Reading read_total(int which, std::uint32_t q) {
++    Reading r{};
++    r.words[0] = ld32(q + (which ? 0xA0 : 0x9C));
++    r.words[1] = ld32(q + (which ? 0x78 : 0xFC));
++    r.value = static_cast<std::int32_t>(which ? (r.words[0] ^ 0x0C843Du) - 0x22D1u : (r.words[0] ^ r.words[1]) - 0xEB2u);
++    r.valid = r.value >= 0 && r.value <= kMostReward && (!which || r.words[1] == (r.words[0] ^ 0xF3CA49u));
++    return r;
++}
++
++std::uint32_t reward_block() {
++    if (module() != kBattle) return 0;
++    if (ld32(0x252F50) != 0x27BDFF70u || ld32(0x2532D0) != 0x27BDFFB0u || ld32(0x2A7580) != 0xAC64009Cu || ld32(0x2A7588) != 0xAC6500FCu ||
++        ld32(0x2A76A4) != 0xAC8500A0u || ld32(0x2A76AC) != 0xAC430078u)
++        return 0;
++    const std::uint32_t context = pointer(ld32(0x001B6468), 0x100);
++    const std::uint32_t q = context ? pointer(ld32(context + 0x68), 0x100) : 0;
++    return q && ld8(q + 1) <= 10 ? q : 0;
++}
++
++void adopt(Total &t, std::uint32_t q, const Reading &r) {
++    t.known = true;
++    t.block = q;
++    t.base = t.raw = r.value;
++    std::copy_n(r.words, 2, t.words);
++}
++
++void scale_rewards(bool loaded) {
++    if (g_now[exp] == 0 && g_now[fol] == 0) {
++        g_totals[0] = g_totals[1] = {};
++        return;
++    }
++    const std::uint32_t q = reward_block();
++    for (int which = 0; which < 2; ++which) {
++        Total &t = g_totals[which];
++        const int times = 1 << g_now[which ? fol : exp];
++        if (!q || times == 1) {
++            t = {};
++            continue;
++        }
++        const Reading r = read_total(which, q);
++        if (!r.valid) {
++            if (loaded) t = {};
++            continue;
++        }
++        if (loaded || !t.known || t.block != q) {
++            adopt(t, q, r);
++            continue;
++        }
++        const bool settled = r.words[0] == t.words[0] && r.words[1] == t.words[1];
++        std::copy_n(r.words, 2, t.words);
++        if (!settled || r.value == t.base) continue;
++        const int state = ld8(q + 1);
++        const std::int64_t added = r.value > t.base ? r.value - t.base : r.value - t.raw;
++        if (r.value == 0 || (state != 4 && state != 5) || added < 0) {
++            t.base = t.raw = r.value;
++            continue;
++        }
++        t.raw = r.value;
++        t.base = std::min(kMostReward, t.base + added * times);
++        if (t.base == r.value) continue;
++        const std::uint32_t v = static_cast<std::uint32_t>(t.base);
++        if (which) {
++            t.words[0] = (v + 0x22D1u) ^ 0x0C843Du;
++            t.words[1] = t.words[0] ^ 0xF3CA49u;
++            st32(q + 0xA0, t.words[0]);
++            st32(q + 0x78, t.words[1]);
++        } else {
++            t.words[0] = (v + 0xEB2u) ^ t.words[1];
++            st32(q + 0x9C, t.words[0]);
++        }
++        std::fprintf(stderr, "[cheats] %s x%d: %lld becomes %lld\n", which ? "Fol" : "EXP", times, static_cast<long long>(r.value), static_cast<long long>(t.base));
++    }
++}
++
++// --- the purse ---
++
++std::uint32_t purse_sum(std::uint32_t rec) {
++    std::uint32_t x = ld16(rec + 0xA6);
++    for (std::uint32_t at = rec + 0x26; at <= rec + 0xA3; ++at) x = (static_cast<std::uint32_t>(ld8(at)) << 8) + x * 0x19660Du + 0x3C6EF35Fu;
++    return x & 0xFFFFu;
++}
++
++void fill_purse() {
++    constexpr std::uint32_t kKey = 0x7CE3C7F7u, kMost = 99999999u;
++    const int m = module();
++    if (m != kField && m != kBattle) return;
++    const std::uint32_t rec = resident(1, 0xA8);
++    if (!rec || (ld32(rec + 0x34) ^ kKey) == kMost || purse_sum(rec) != ld16(rec + 0xA4)) return;
++    st32(rec + 0x34, kMost ^ kKey);
++    st16(rec + 0xA4, static_cast<std::uint16_t>(purse_sum(rec)));
++}
++
++// --- saving away from a save point ---
++
++bool g_save_was = false, g_save_clear = false;
++
++void save_anywhere() {
++    const bool on = g_now[save] != 0;
++    if (on) g_save_clear = false;
++    else if (g_save_was) g_save_clear = true;
++    g_save_was = on;
++    if ((!on && !g_save_clear) || module() != kField) return;
++    const std::uint32_t ref = pointer(ld32(0x001B6430), 4), context = ref ? pointer(ld32(ref), 0xE0) : 0;
++    if (!context) return;
++    const std::uint8_t flags = ld8(context + 0xDF);
++    if (!on) {  // (a real save point sets the flag again by itself; after a battle the game puts the old flag back only when all is loaded)
++        if (flags & 2u) {
++            st8(context + 0xDF, flags & ~2u);
++            g_save_clear = false;
++        }
++        return;
++    }
++    if (!(flags & 2u)) st8(context + 0xDF, flags | 2u);
++    const std::uint32_t runtime = pointer(ld32(0x001B643C), 0x14), manager = runtime ? pointer(ld32(runtime + 0x10), 0x8C) : 0;
++    if (manager && ld32(manager) == 0x0015B020u) st8(manager + 0x88, 1);
++}
++
++// --- battle ---
++
++constexpr std::uint32_t kKey = 0x7DE3F7E3u, kRecord = 0xC4;
++
++struct Fight {
++    struct Slot {
++        std::uint32_t record = 0;
++        std::uint16_t id = 0;
++        bool done = false;
++    } enemies[8];
++    std::uint32_t shielded[16] = {};  // the party's actors whose no-damage bit was set here
++};
++Fight g_fight;
++bool g_shield_was = false;
++
++bool intact(std::uint32_t r) {
++    const std::uint32_t salt = ld32(r + 0xA8);
++    return ld32(r + 0x8C) == (salt ^ ld32(r + 0x18) ^ (ld32(r + 0x10) + ld32(r + 0x14))) &&
++           ld32(r + 0x90) == (salt ^ ld32(r + 0x24) ^ (ld32(r + 0x1C) + ld32(r + 0x20))) && ld32(r + 0x88) == (salt ^ ld32(r + 0x0C) ^ (ld32(r + 0x08) + salt));
++}
++bool down(std::uint32_t r) { return (ld32(r + 0x08) ^ kKey) & 1u; }
++std::int32_t stat(std::uint32_t at) { return static_cast<std::int32_t>(ld32(at) ^ kKey); }
++
++// HP (at 0x10) or MP (at 0x1C): the current value, stored as it is, with its checksum
++void put_stat(std::uint32_t r, std::uint32_t group, std::uint32_t check, std::uint32_t word) {
++    if (ld32(r + group + 8) == word) return;
++    st32(r + group + 8, word);
++    st32(r + check, ld32(r + 0xA8) ^ word ^ (ld32(r + group) + ld32(r + group + 4)));
++}
++
++std::uint32_t fighter(std::uint32_t at, int type) {
++    const std::uint32_t r = pointer(ld32(at), kRecord);
++    return r && ld16(r) != 0 && ld16(r + 2) == type && intact(r) ? r : 0;
++}
++
++// true: the no-damage bits are as the switch says (or the fight is gone); false: it was too early to look at them
++bool fight(Fight &f, bool lift_shield) {
++    constexpr std::uint32_t kField3 = 0x003E6400;
++    if (module() != kBattle || ld32(0x001B6404) != kField3) {
++        f = {};
++        return true;
++    }
++    if (ld32(0x0029ED00) != 0x92A30541u || ld32(0x0029ED04) != 0x00031FBCu) return false;
++    const std::uint32_t b = pointer(ld32(0x001B6468), 0x80), s = b ? pointer(ld32(b + 0x68), 0x100) : 0;
++    if (!s) {
++        f = {};
++        return false;
++    }
++    const std::uint32_t options = ld32(s + 0x7C);
++    if (ld8(s + 1) != 4 || (ld8(b + 0x2C) & 0x80u) || (options & 0x80u)) return false;  // not fighting (yet), or a prepared party
++
++    std::uint32_t party[3];
++    for (std::uint32_t i = 0; i < 3; ++i) {
++        const std::uint32_t r = party[i] = fighter(kField3 + 0x1C + 4 * i, 0);
++        if (!r || down(r)) continue;
++        if (g_now[hp] && stat(r + 0x14) > 0) put_stat(r, 0x10, 0x8C, ld32(r + 0x14));
++        if (g_now[mp] && stat(r + 0x20) > 0) put_stat(r, 0x1C, 0x90, ld32(r + 0x20));
++        if (g_now[fury]) st32(r + 0x30, ld32(r + 0x2C));
++    }
++
++    // A refill cannot stop a hit that is larger than the HP: the actors' own "ignore damage" bit does.
++    if (g_now[hp] || lift_shield) {
++        const std::uint32_t head = pointer(ld32(kField3 + 0x70), 8);
++        std::uint32_t p = head ? pointer(ld32(head + 4), 0xB88) : 0;
++        for (int n = 0; n < 16 && p && p != head; ++n, p = pointer(ld32(p + 4), 0xB88)) {
++            const std::uint32_t r = ld32(p + 0xB84) & 0x1FFFFFFFu;
++            if (!r || std::find(std::begin(party), std::end(party), r) == std::end(party)) continue;
++            const auto ours = std::find(std::begin(f.shielded), std::end(f.shielded), p);
++            const std::uint8_t bits = ld8(p + 0x541);
++            if (!g_now[hp]) {
++                if (!down(r)) st8(p + 0x541, bits & ~2u);
++            } else if (!down(r)) {
++                st8(p + 0x541, bits | 2u);
++                if (ours == std::end(f.shielded))
++                    if (const auto room = std::find(std::begin(f.shielded), std::end(f.shielded), 0u); room != std::end(f.shielded)) *room = p;
++            } else if (ours != std::end(f.shielded)) {  // it went down all the same: the game has to see that
++                st8(p + 0x541, bits & ~2u);
++                *ours = 0;
++            }
++        }
++        if (!g_now[hp]) std::fill(std::begin(f.shielded), std::end(f.shielded), 0u);
++    }
++
++    if (!g_now[enemy_hp] || (options & 0xFFu) || (ld8(b + 0x2C) & 0x84u)) return true;  // scripted fights may wait for an enemy's HP
++    const std::uint32_t state = resident(5, 0x8D4);
++    if (!state || ld32(state + 0x8D0) == 0xFFFFFFFFu) return true;
++    for (std::uint32_t i = 0; i < 8; ++i) {
++        const std::uint32_t r = fighter(kField3 + 0x34 + 4 * i, 1);
++        if (!r) continue;
++        Fight::Slot &slot = f.enemies[i];
++        if (slot.record != r || slot.id != ld16(r)) slot = {r, ld16(r), false};
++        if (slot.done) continue;
++        if (down(r) || stat(r + 0x18) <= 1) slot.done = true;  // a write that the game overwrote is made again until it stays
++        else put_stat(r, 0x10, 0x8C, 1u ^ kKey);
++    }
++    return true;
++}
++
++// --- the title ---
++
++struct Title {
++    std::uint32_t menu = 0;
++    int selected = -1;     // as the game had it after the last look
++    int shown = 0;         // refreshes since the menu takes input
++    bool browsing = false, room = false, wide = false;
++    std::uint16_t confirm = 0x4000;
++};
++Title g_title;
++bool g_title_on = false;
++Pad g_real, g_sent;               // port 1 as it is, and as the game got it
++bool g_pad_known = false;
++std::uint16_t g_swallowed = 0;    // buttons the game does not see until they are let go
++int g_sideways = 0;               // refreshes for which a step to the side may still be under way
++std::atomic<std::uint32_t> g_label{0};
++std::atomic<bool> g_open{false};
++
++constexpr int kCheats = 3;        // the selection the game has for its installer, which no disc of this game shows
++constexpr float kCheatsHandX = 506.0f, kHandY = 383.5f;
++
++float on_screen(float x, bool wide) { return wide ? 320.0f + (x - 320.0f) * 0.75f : x; }
++
++void place_hand(std::uint32_t cursor, float x, float y, bool at_once) {
++    put(cursor + 0xD0, x);
++    put(cursor + 0xD4, y);
++    if (at_once) {
++        put(cursor + 0xC0, x);
++        put(cursor + 0xC4, y);
++        return;
++    }
++    put(cursor + 0xD8, 3.0f);  // refreshes the way takes
++    st8(cursor + 0xE4, 0);
++    st8(cursor + 0xE5, 0);
++}
++
++// Moves the three words of the menu to the left, once per menu: the fourth goes to their right.
++bool make_room(std::uint32_t scene, std::uint32_t cursor, int selected, bool wide) {
++    static constexpr struct {
++        const char *name;
++        float x;
++        int entry;
++    } kPlaces[] = {{"NewGame", -257.65f, 0}, {"Continue", -106.3f, 1}, {"BattleCollection", 9.9f, 2}};
++    const std::uint32_t entries = pointer(ld32(scene + 0x18), 16), names = pointer(ld32(scene + 0x20), 8);
++    const std::uint32_t count = names ? ld32(names + 4) : 0;
++    if (!entries || !count || count > 256 || !pointer(entries, count * 16)) return false;
++    std::uint32_t nodes[3] = {};
++    for (std::uint32_t i = 0; i < count; ++i) {
++        const std::uint32_t object = pointer(ld32(entries + 16 * i + 8), 0x80), about = pointer(ld32(entries + 16 * i + 12), 0x40);
++        if (!object || !about) continue;
++        const std::uint32_t name = about + ld16(about + 2);
++        if (name > kRamSize - 16) continue;
++        char text[17] = {};
++        std::memcpy(text, g_ram + name, 16);
++        for (const auto &p : kPlaces)
++            if (!std::strcmp(text, p.name)) nodes[p.entry] = object;
++    }
++    if (!nodes[0] || !nodes[1] || !nodes[2]) return false;
++    bool moved = false;
++    for (const auto &p : kPlaces)
++        if (f32(nodes[p.entry] + 0x20) != p.x) put(nodes[p.entry] + 0x20, p.x), moved = true;
++    if (!moved) return true;
++    if (selected == kCheats) place_hand(cursor, on_screen(kCheatsHandX, wide), kHandY, true);
++    else if (selected >= 0 && selected < 3)
++        place_hand(cursor, on_screen(320.0f + kPlaces[selected].x - (selected == 1 ? 6.0f : 0.0f), wide), 224.0f + f32(nodes[selected] + 0x24) + 24.0f, true);
++    return true;
++}
++
++// Finds the title menu and works on its selection. False: this is not the title.
++bool look_at_title() {
++    if (module() != kBoot || ld32(0x001B6404) != 0x00205E10u || ld32(0x00205E10) != 0x001710B0u || ld32(0x001F6830) != 0x27BDFFA0u) return false;
++    const std::uint32_t list = pointer(ld32(0x001B6614), 0x64);
++    if (!list) return false;
++    if (ld32(list + 0x5C) != 0xFFFFFFFFu) return g_title.menu != 0;  // the game is in the middle of its updates: nothing is written now
++    std::uint32_t menu = 0, n = pointer(ld32(list + 8), 0x40);
++    for (int i = 0; i < 64 && n && n != list; ++i, n = pointer(ld32(n + 8), 0x40))
++        if (ld32(n) == 0x00171BB0u && (ld32(n + 0x10) & 0x1FFFFFFFu) == list) {
++            menu = n;
++            break;
++        }
++    if (!menu) return false;
++    const std::uint32_t step = ld32(menu + 0x18), scene = pointer(ld32(menu + 0x14), 0x40), cursor = pointer(ld32(menu + 0x20), 0xE8);
++    int selected = ld8(menu + 0x28);
++    if (menu != g_title.menu) {
++        g_title = {};
++        g_title.menu = menu;
++        g_title.selected = selected;
++    }
++    if (!scene || !cursor || ld32(cursor) != 0x00175070u) {
++        g_title.browsing = false;
++        return true;
++    }
++    if (const std::uint32_t settings = resident(1, 0x190)) {
++        if (ld16(settings)) g_title.confirm = ld16(settings);
++        g_title.wide = ld8(settings + 0x18C) != 0;
++    }
++    if (step >= 1 && !g_title.room) g_title.room = make_room(scene, cursor, selected, g_title.wide);
++    g_title.browsing = step == 2 && g_title.room;
++    if (!g_title.browsing) {
++        g_title.shown = 0;
++        g_title.selected = selected;
++        return true;
++    }
++    if ((g_title.selected == 2 && selected == 0) || (g_title.selected == 0 && selected == 2)) {  // round the end: Cheats is in between
++        selected = kCheats;
++        st8(menu + 0x28, kCheats);
++        place_hand(cursor, on_screen(kCheatsHandX, g_title.wide), kHandY, false);
++    }
++    g_title.selected = selected;
++    if (selected == kCheats) put(menu + 0x38, 0.0f);  // the opening movie does not start again meanwhile
++    ++g_title.shown;
++    return true;
++}
++
++std::string lower(const std::string &s) {
++    std::string out;
++    for (const char c : s)
++        if (!std::isspace(static_cast<unsigned char>(c))) out += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
++    return out;
++}
++
++}  // namespace
++
++bool setup() {
++    g_available = disc::find("cdrom0:\\SLUS_204.88;1") || disc::find("cdrom0:\\SLUS_208.91;1");
++    if (g_available) std::fprintf(stderr, "[cheats] at the start: %s\n", text().c_str());
++    return g_available;
++}
++
++bool setup_for_test() { return g_available = true; }
++bool available() { return g_available; }
++const char *label(int id) { return kInfo[id].label; }
++const char *help(int id) { return kInfo[id].help; }
++
++std::string value_text(int id) {
++    const int v = g_value[id];
++    return kInfo[id].values > 2 ? "x" + std::to_string(1 << v) : v ? "on" : "off";
++}
++
++void step(int id, int delta) {
++    const int n = kInfo[id].values;
++    g_value[id] = ((g_value[id] + delta) % n + n) % n;
++}
++
++void all_off() {
++    for (auto &v : g_value) v = 0;
++}
++
++std::string text() {
++    std::string out;
++    for (int i = 0; i < kCount; ++i)
++        if (g_value[i]) out += (out.empty() ? "" : ", ") + std::string(kInfo[i].name) + (kInfo[i].values > 2 ? " " + value_text(i) : "");
++    return out.empty() ? "off" : out;
++}
++
++void set_from_text(const std::string &text, std::vector<std::string> &unknown) {
++    int values[kCount] = {};
++    for (std::size_t at = 0; at <= text.size();) {
++        const std::size_t comma = std::min(text.find(',', at), text.size());
++        const std::string word = lower(text.substr(at, comma - at));
++        at = comma + 1;
++        if (word.empty() || word == "off" || word == "none") continue;
++        bool known = false;
++        for (int i = 0; i < kCount && !known; ++i) {
++            if (kInfo[i].values == 2) {
++                if (word == kInfo[i].name) values[i] = 1, known = true;
++                continue;
++            }
++            for (int v = 0; v < kInfo[i].values; ++v)
++                if (word == std::string(kInfo[i].name) + "x" + std::to_string(1 << v)) values[i] = v, known = true;
++        }
++        if (!known) unknown.push_back(word);
++    }
++    for (int i = 0; i < kCount; ++i) g_value[i] = values[i];
++}
++
++void vblank() {
++    if (!g_available) return;
++    for (int i = 0; i < kCount; ++i) g_now[i] = g_value[i];
++    g_keep_items = g_now[items] != 0;
++    scale_rewards(false);
++    if (g_now[max_fol]) fill_purse();
++    save_anywhere();
++}
++
++void battle(bool speculating) {
++    if (!g_available) return;
++    const bool lift = g_shield_was && !g_now[hp];
++    if (!g_now[hp] && !g_now[mp] && !g_now[fury] && !g_now[enemy_hp] && !lift) {
++        if (!speculating) g_fight = {};
++        return;
++    }
++    Fight f = g_fight;  // a predicted refresh is taken back afterwards, so what it notes is thrown away
++    const bool settled = fight(f, lift);
++    if (speculating) return;
++    g_fight = f;
++    if (g_now[hp] || settled) g_shield_was = g_now[hp] != 0;
++}
++
++void after_load() {
++    if (!g_available) return;
++    g_fight = {};
++    g_shield_was = g_save_clear = true;  // the state may have been saved with these on: what is off now is taken back
++    g_title = {};
++    g_pad_known = false;
++    g_swallowed = 0;
++    scale_rewards(true);
++}
++
++bool keep_item_call(Cpu &c) {
++    const std::uint32_t ra = c.r[31].w[0];
++    const bool menu = ra == 0x0034D0DCu && ld32(0x0034D0D4) == 0x0C10327Cu && ld32(0x00348380) == 0x336F574Du && ld32(0x003483A0) == 0x65746963u;
++    const bool fight = ra == 0x00274694u && ld32(0x0027468C) == 0x0C10327Cu && module() == kBattle;
++    if (!menu && !fight) return false;
++    set32(c.r[2], 1u);
++    c.pc = ra;
++    return true;
++}
++
++void enable_title() { g_title_on = true; }
++
++void title(Pad &pad, bool &apply) {
++    if (!g_available || !g_title_on) return;
++    // a sample that is not new is not taken over: during a replay it is the player's own controller, not the recording's
++    if (!g_pad_known) g_sent = pad;
++    if (apply || !g_pad_known) g_real = pad;
++    g_pad_known = true;
++
++    if (!look_at_title()) g_title = {};
++    Pad out = g_real;
++    if (g_title.browsing) {
++        const bool side = (g_real.buttons & 0x00A0u) || g_real.axes[2] < 0x40 || g_real.axes[2] > 0xC0;
++        g_sideways = side ? 3 : std::max(0, g_sideways - 1);
++        const std::uint16_t confirm = g_real.buttons & g_title.confirm;
++        if (confirm && !(g_sent.buttons & g_title.confirm) && !(g_swallowed & confirm)) {  // newly pressed
++            if (g_title.selected == kCheats) {
++                g_swallowed |= confirm;
++                g_open = true;
++            } else if (g_sideways) g_swallowed |= confirm;  // the step may still turn into one to Cheats
++        }
++    } else g_sideways = 0;
++    g_swallowed &= g_real.buttons;
++    out.buttons &= static_cast<std::uint16_t>(~g_swallowed);
++    if (!(out == g_sent)) apply = true;
++    if (apply) pad = out;
++    g_sent = out;
++
++    const std::uint32_t alpha = g_title.browsing ? static_cast<std::uint32_t>(std::min(g_title.shown * 255 / 60, 255)) : 0;
++    g_label = alpha | (g_title.selected == kCheats ? 0x100u : 0) | (g_title.wide ? 0x200u : 0) | (static_cast<std::uint32_t>(g_title.shown) & 63u) << 16;
++}
++
++TitleLabel title_label() {
++    const std::uint32_t v = g_label;
++    if (!(v & 0xFFu)) return {};
++    return {static_cast<int>(v & 0xFFu), (v & 0x100u) != 0, (v & 0x200u) != 0, (v & 0x100u) ? static_cast<int>(v >> 16 & 63u) : 0};
++}
++
++bool take_open_request() { return g_open.exchange(false); }
++
++}
+diff --git a/runtime/src/cheats.hpp b/runtime/src/cheats.hpp
+new file mode 100644
+index 0000000..d3fd9b1
+--- /dev/null
++++ b/runtime/src/cheats.hpp
+@@ -0,0 +1,55 @@
++#pragma once
++#include "ps2/cpu.hpp"
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++// Built-in cheats for Star Ocean: Till the End of Time, see cheats.cpp.
++namespace ps2::cheats {
++
++enum Id { hp, mp, fury, enemy_hp, exp, fol, max_fol, items, save, kCount };
++
++bool setup();             // before the game starts, with its disc open; false: another game, and then nothing here does anything
++bool setup_for_test();    // as if the disc were there
++bool available();
++extern bool g_locked;        // --cheats was given: keys.ini does not count, and is not written
++
++// The settings. Any thread may change them; the emulation takes them over once a refresh.
++const char *label(int id);               // "Infinite HP"
++const char *help(int id);                // one line about it
++std::string value_text(int id);          // "off", "on", "x4"
++void step(int id, int delta);            // on/off, or the next multiplier
++void all_off();
++std::string text();                      // "hp, exp x4", "off": the line of keys.ini
++void set_from_text(const std::string &text, std::vector<std::string> &unknown);
++
++// The emulation thread.
++void vblank();                           // once a real refresh
++void battle(bool speculating);           // after the patches, also in a predicted refresh
++void after_load();                       // a save state was loaded
++extern bool g_keep_items;
++bool keep_item_call(Cpu &c);             // out of line: is this call the use of an item?
++// The game is about to call the function that takes an item away. True: the call was answered here and must not run.
++inline bool keep_item(Cpu &c, std::uint32_t pc) { return pc == 0x0040C9F0u && g_keep_items && keep_item_call(c); }
++
++// The title screen's fourth entry. The runtime moves the selection and the hand; the window draws the word and opens the list.
++struct Pad {
++    std::uint16_t buttons = 0;
++    std::uint8_t axes[4] = {0x80, 0x80, 0x80, 0x80};  // right x, right y, left x, left y
++    std::uint8_t l2 = 0xFF, r2 = 0xFF;
++    bool operator==(const Pad &) const = default;
++};
++void enable_title();                     // someone draws the word and answers take_open_request
++void title(Pad &pad, bool &apply);       // before port 1's sample goes to the game; apply: the sample is new
++
++struct TitleLabel {
++    int alpha = 0;                       // 0: not shown, 255: fully
++    bool selected = false, wide = false;
++    int pulse = 0;                       // 0 to 63, one round of the highlight's glow
++    bool operator==(const TitleLabel &) const = default;
++};
++TitleLabel title_label();
++bool take_open_request();                // Cheats was chosen on the title since the last call
++
++}
+diff --git a/runtime/src/dispatch.cpp b/runtime/src/dispatch.cpp
+index 1ffe3a0..91d97d1 100644
+--- a/runtime/src/dispatch.cpp
++++ b/runtime/src/dispatch.cpp
+@@ -1,4 +1,5 @@
+ #include "interp.hpp"
++#include "cheats.hpp"
+ #include "hw.hpp"
+ #include "ee_tier1.hpp"
+ 
+@@ -636,6 +637,7 @@ void call_quiet(Cpu &c, std::uint32_t target, std::uint32_t depth) {
+         c.pc = target;
+         return;
+     }
++    if (cheats::keep_item(c, target)) [[unlikely]] return;
+     if (!g_force_tier1 && !interp_forced(target) && !(target & kUnwind)) {
+         const UnitInfo *u = unit_for(target);
+         if (const std::uint16_t id = u ? u->entries[(target - u->base) >> 2] : 0) [[clang::musttail]] return u->function(c, id, depth);
+@@ -689,6 +691,7 @@ void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
+     const std::uint32_t pc = c.pc;
+     if (pc & kUnwind) return;
+     if (pc == kHandlerReturn || pc == kIdle) return;
++    if (cheats::keep_item(c, pc)) [[unlikely]] return;
+     if (g_force_tier1 || (g_forced.on && interp_forced(pc))) [[clang::musttail]] return interpret(c, 0u, depth);
+     const UnitInfo *u = unit_for(pc);
+     const std::uint16_t id = u ? u->entries[(pc - u->base) >> 2] : 0;
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index 792c751..b05236a 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -1,4 +1,5 @@
+ #include "dmac.hpp"
++#include "cheats.hpp"
+ #include "disc_swap.hpp"
+ #include "dispatch_cache.hpp"
+ #include "gs/gif.hpp"
+@@ -257,6 +258,18 @@ void latch_pads() {
+         g_pad_dirty = 0;
+     }
+     quick::pads_hook(pads, apply);
++    {
++        cheats::Pad pad{pads[0].buttons, {pads[0].axes[0], pads[0].axes[1], pads[0].axes[2], pads[0].axes[3]}, pads[0].l2, pads[0].r2};
++        bool fresh = apply & 1u;
++        cheats::title(pad, fresh);
++        if (fresh) {
++            pads[0].buttons = pad.buttons;
++            std::memcpy(pads[0].axes, pad.axes, 4);
++            pads[0].l2 = pad.l2;
++            pads[0].r2 = pad.r2;
++            apply |= 1u;
++        }
++    }
+     for (int p = 0; p < pad_count(); ++p) {
+         if (!(apply & (1u << p))) continue;
+         iop::sio2::set_buttons(p, pads[p].buttons);
+@@ -342,6 +355,7 @@ void apply_patches(bool boot) {
+             const Patch &p = g_options.wide_patches[i];
+             write_patch_word(p.address, p.bytes, g_options.widescreen ? p.value : g_wide_original[i]);
+         }
++    if (!boot) cheats::battle(snapshot::speculating());
+ }
+ 
+ // PS2_TRACK=address,length (hex, bytes of main memory): at every frame print the words of that range that changed since the
+@@ -422,6 +436,7 @@ void vblank() {
+     }
+     crash::test_poll(crash::Thread::Game);
+     disc_swap::vblank();
++    cheats::vblank();
+     // Offline EE cache preparation: capture only explicitly requested frames.
+     // Disabled for normal runs; the filenames retain the frame and address so
+     // a headless preparer can associate each image with the scripted input.
+@@ -785,6 +800,7 @@ void machine_state(state::Stream &s) {
+     if (s.loading() && !s.transient()) {
+         invalidate_window_instances();
+         disc_swap::after_load();
++        cheats::after_load();
+     }
+ }
+ 
+diff --git a/tests/cheats_test.cpp b/tests/cheats_test.cpp
+new file mode 100644
+index 0000000..aa44989
+--- /dev/null
++++ b/tests/cheats_test.cpp
+@@ -0,0 +1,440 @@
++// Star Ocean 3's built-in cheats (runtime/src/cheats.cpp) on made-up game memory: ninja -C build/tests ps2cheatstest
++#include "cheats.hpp"
++
++#include "ps2/memory.hpp"
++#include "ps2/system.hpp"
++
++#include <bit>
++#include <cstdio>
++#include <cstring>
++#include <string>
++#include <utility>
++#include <vector>
++
++using namespace ps2;
++
++namespace {
++
++int g_checks = 0, g_failed = 0;
++void check(bool ok, const char *what) {
++    ++g_checks;
++    if (ok) return;
++    ++g_failed;
++    std::fprintf(stderr, "FAIL: %s\n", what);
++}
++
++void set(const char *text) {
++    std::vector<std::string> unknown;
++    cheats::set_from_text(text, unknown);
++    check(unknown.empty(), text);
++}
++void frame() {
++    cheats::vblank();
++    cheats::battle(false);
++}
++void words(std::initializer_list<std::pair<std::uint32_t, std::uint32_t>> list) {
++    for (const auto &[at, v] : list) st32(at, v);
++}
++float f32(std::uint32_t at) { return std::bit_cast<float>(ld32(at)); }
++
++void settings() {
++    std::vector<std::string> unknown;
++    cheats::set_from_text(" HP, exp x4 ,fol x32, Max_Fol", unknown);
++    check(unknown.empty() && cheats::text() == "hp, exp x4, fol x32, max_fol", "the settings' text");
++    set(cheats::text().c_str());
++    check(cheats::text() == "hp, exp x4, fol x32, max_fol", "the text read again");
++    cheats::set_from_text("mp, exp x3, flying, items", unknown);
++    check(unknown.size() == 2 && cheats::text() == "mp, items", "unknown names are left out, the others stay");
++    set("off");
++    check(cheats::text() == "off", "off");
++    cheats::step(cheats::exp, -1);
++    check(cheats::value_text(cheats::exp) == "x32", "left from x1 is x32");
++    cheats::step(cheats::exp, 1);
++    check(cheats::text() == "off", "and right is x1 again");
++    cheats::step(cheats::save, 1);
++    check(cheats::text() == "save", "one step switches on");
++    cheats::all_off();
++    check(cheats::text() == "off", "all off");
++}
++
++constexpr std::uint32_t kKey = 0x7DE3F7E3u, kB = 0x500000, kS = 0x501000, kParty = 0x510000, kEnemy = 0x511000, kActor = 0x520000, kC = 0x3E6400;
++
++void seal(std::uint32_t r) {
++    const std::uint32_t salt = ld32(r + 0xA8);
++    st32(r + 0x8C, salt ^ ld32(r + 0x18) ^ (ld32(r + 0x10) + ld32(r + 0x14)));
++    st32(r + 0x90, salt ^ ld32(r + 0x24) ^ (ld32(r + 0x1C) + ld32(r + 0x20)));
++    st32(r + 0x88, salt ^ ld32(r + 0x0C) ^ (ld32(r + 0x08) + salt));
++}
++void record(std::uint32_t r, int id, int type, int hp, int mp, bool down) {
++    st16(r, static_cast<std::uint16_t>(id));
++    st16(r + 2, static_cast<std::uint16_t>(type));
++    words({{r + 0x08, (down ? 1u : 0u) ^ kKey}, {r + 0x0C, 5 ^ kKey}, {r + 0x10, 1000 ^ kKey}, {r + 0x14, 1000 ^ kKey}, {r + 0x18, hp ^ kKey},
++           {r + 0x1C, 200 ^ kKey}, {r + 0x20, 200 ^ kKey}, {r + 0x24, mp ^ kKey}, {r + 0xA8, 0x12345678u + r}});
++    st32(r + 0x2C, std::bit_cast<std::uint32_t>(100.0f));
++    st32(r + 0x30, std::bit_cast<std::uint32_t>(3.0f));
++    seal(r);
++}
++int hp_of(std::uint32_t r) { return static_cast<int>(ld32(r + 0x18) ^ kKey); }
++int mp_of(std::uint32_t r) { return static_cast<int>(ld32(r + 0x24) ^ kKey); }
++bool sealed(std::uint32_t r) {
++    const std::uint32_t a = ld32(r + 0x8C), b = ld32(r + 0x90), c = ld32(r + 0x88);
++    seal(r);
++    return a == ld32(r + 0x8C) && b == ld32(r + 0x90) && c == ld32(r + 0x88);
++}
++
++void set_exp(std::uint32_t v) { st32(kS + 0x9C, (v + 0xEB2) ^ ld32(kS + 0xFC)); }
++void set_fol(std::uint32_t v) {
++    st32(kS + 0xA0, (v + 0x22D1) ^ 0x0C843D);
++    st32(kS + 0x78, ld32(kS + 0xA0) ^ 0xF3CA49);
++}
++int exp_of() { return static_cast<int>((ld32(kS + 0x9C) ^ ld32(kS + 0xFC)) - 0xEB2); }
++int fol_of() { return ld32(kS + 0x78) == (ld32(kS + 0xA0) ^ 0xF3CA49) ? static_cast<int>((ld32(kS + 0xA0) ^ 0x0C843D) - 0x22D1) : -1; }
++
++void make_battle() {
++    std::memset(g_ram, 0, kRamSize);
++    words({{0x1DD380, 0x336F574D}, {0x1DD384, 2}, {0x1B6404, kC}, {0x29ED00, 0x92A30541}, {0x29ED04, 0x00031FBC}, {0x1B6468, kB}, {kB + 0x68, kS},
++           {0x252F50, 0x27BDFF70}, {0x2532D0, 0x27BDFFB0}, {0x2A7580, 0xAC64009C}, {0x2A7588, 0xAC6500FC}, {0x2A76A4, 0xAC8500A0}, {0x2A76AC, 0xAC430078}});
++    st8(kS + 1, 4);
++    st32(kS + 0xFC, 0xABCDEF);
++    set_exp(0);
++    set_fol(0);
++    record(kParty, 1, 0, 40, 10, false);
++    record(kParty + 0x100, 2, 0, 0, 10, true);
++    record(kEnemy, 300, 1, 900, 50, false);
++    words({{kC + 0x1C, kParty}, {kC + 0x20, kParty + 0x100}, {kC + 0x34, kEnemy}, {kC + 0x70, 0x530000}, {0x530004, kActor}, {kActor + 4, kActor + 0x1000},
++           {kActor + 0x1004, kActor + 0x2000}, {kActor + 0x2004, 0x530000}, {kActor + 0xB84, kParty}, {kActor + 0x1B84, kParty + 0x100}, {kActor + 0x2B84, kEnemy}});
++    st8(kActor + 0x541, 0x51);
++    words({{0x1CA210 + 12, 0x540000}, {0x1CA250 + 12, 5}, {0x5408D0, 7}});  // the field's state: an ordinary encounter
++    cheats::all_off();
++    cheats::after_load();
++}
++
++bool battle_untouched(const char *settings) {
++    set(settings);
++    std::vector<std::uint8_t> before(g_ram, g_ram + kRamSize);
++    for (int i = 0; i < 5; ++i) frame();
++    return !std::memcmp(before.data(), g_ram, kRamSize);
++}
++
++void battle() {
++    make_battle();
++    check(battle_untouched("off"), "everything off: no byte of the battle changes");
++    st8(kActor + 0x541, 0x53);  // a state saved with infinite HP on, loaded with it off
++    frame();
++    check(ld8(kActor + 0x541) == 0x53, "the bit is the game's own as long as nothing was loaded");
++    cheats::after_load();
++    st8(kS + 1, 3);
++    frame();
++    st8(kS + 1, 4);
++    frame();
++    check(ld8(kActor + 0x541) == 0x51, "after loading, damage counts again, also when the fight had not begun");
++    st8(kActor + 0x541, 0x53);
++    frame();
++    check(ld8(kActor + 0x541) == 0x53, "and that is done once");
++    make_battle();
++    set("mp");
++    frame();
++    check(mp_of(kParty) == 200 && hp_of(kParty) == 40 && sealed(kParty), "MP is filled, HP is not, the record is sealed");
++    check(mp_of(kParty + 0x100) == 10, "a fighter who is down is left alone");
++    check(ld8(kActor + 0x541) == 0x51, "no shield for MP");
++    set("fury");
++    frame();
++    check(f32(kParty + 0x30) == 100.0f, "fury is full");
++    set("hp");
++    frame();
++    check(hp_of(kParty) == 1000 && sealed(kParty), "HP is filled");
++    check(ld8(kActor + 0x541) == 0x53 && ld8(kActor + 0x1541) == 0 && ld8(kActor + 0x2541) == 0, "the shield: only a party member who stands");
++    record(kParty, 1, 0, 0, 10, true);
++    frame();
++    check(ld8(kActor + 0x541) == 0x51 && hp_of(kParty) == 0, "down all the same: the shield goes once");
++    st8(kActor + 0x541, 0x53);
++    frame();
++    check(ld8(kActor + 0x541) == 0x53, "and what the game sets then stays");
++    record(kParty, 1, 0, 40, 10, false);
++    frame();
++    set("off");
++    frame();
++    check(ld8(kActor + 0x541) == 0x51, "switched off: the shield is gone");
++    st8(kActor + 0x541, 0x53);
++    frame();
++    check(ld8(kActor + 0x541) == 0x53, "and after that the game's own bit is its own");
++
++    make_battle();
++    st32(kParty + 0x8C, 1);
++    check(battle_untouched("hp, mp") || ld32(kParty + 0x8C) == 1, "a record with a wrong checksum is not sealed");
++    check(hp_of(kParty) == 40, "nor filled");
++    make_battle();
++    st8(kS + 1, 6);
++    check(battle_untouched("hp, mp, fury, enemy_hp"), "after the fight nothing is written");
++    make_battle();
++    st32(0x29ED00, 0);
++    check(battle_untouched("hp, mp, fury, enemy_hp"), "another program: nothing is written");
++    make_battle();
++    st32(kC + 0x1C, 0xFFFFFFF0);
++    st32(kC + 0x70, 0x01FFFFFC);
++    set("hp, mp, fury, enemy_hp");
++    frame();
++    check(hp_of(kEnemy) == 1, "pointers out of memory are passed over");
++
++    make_battle();
++    set("enemy_hp");
++    cheats::vblank();
++    cheats::battle(true);
++    check(hp_of(kEnemy) == 1, "a predicted refresh writes too");
++    record(kEnemy, 300, 1, 900, 50, false);  // taken back
++    frame();
++    check(hp_of(kEnemy) == 1 && sealed(kEnemy) && ld32(kEnemy + 0x14) == (1000 ^ kKey), "enemies at 1 HP, their most stays");
++    record(kEnemy, 300, 1, 900, 50, false);  // the game's own write came later
++    frame();
++    check(hp_of(kEnemy) == 1, "a lost write is made again");
++    frame();
++    record(kEnemy, 300, 1, 500, 50, false);
++    frame();
++    check(hp_of(kEnemy) == 500, "only at the start: a healed enemy stays healed");
++    record(kEnemy, 301, 1, 700, 50, false);
++    frame();
++    check(hp_of(kEnemy) == 1, "the next enemy in its place counts anew");
++    make_battle();
++    st32(kS + 0x7C, 0x201);
++    check(battle_untouched("enemy_hp"), "a scripted fight is left alone");
++    make_battle();
++    st8(kB + 0x2C, 4);
++    check(battle_untouched("enemy_hp"), "a fight with a mode too");
++    make_battle();
++    st32(0x5408D0, 0xFFFFFFFF);
++    check(battle_untouched("enemy_hp"), "and one that no field enemy started");
++    make_battle();
++    st32(kS + 0x7C, 0x300);
++    set("enemy_hp");
++    frame();
++    check(hp_of(kEnemy) == 1, "an area's options do not matter");
++}
++
++void rewards() {
++    make_battle();
++    set("exp x4, fol x2");
++    frame();
++    frame();
++    set_exp(100);
++    set_fol(50);
++    frame();
++    check(exp_of() == 100, "not in the refresh it is written in");
++    frame();
++    check(exp_of() == 400 && fol_of() == 100, "EXP x4, Fol x2");
++    for (int i = 0; i < 5; ++i) frame();
++    check(exp_of() == 400 && fol_of() == 100, "once");
++    set_exp(500);
++    frame();
++    frame();
++    check(exp_of() == 800, "the second enemy's part only");
++    set("exp x8, fol x2");
++    set_exp(810);
++    frame();
++    frame();
++    check(exp_of() == 880, "a new multiplier counts for later enemies");
++    cheats::after_load();
++    for (int i = 0; i < 5; ++i) frame();
++    check(exp_of() == 880 && fol_of() == 100, "a state loaded in the battle: nothing twice");
++    set_exp(881);
++    frame();
++    frame();
++    check(exp_of() == 888, "and it goes on from there");
++    set("fol x2");
++    set_exp(900);
++    for (int i = 0; i < 3; ++i) frame();
++    check(exp_of() == 900, "x1 adds nothing");
++    set("exp x32");
++    frame();
++    set_exp(9000000);
++    frame();
++    frame();
++    check(exp_of() == 9999999, "the most there is");
++    st8(kS + 1, 6);
++    make_battle();
++    set("exp x4");
++    frame();
++    st8(kS + 1, 7);
++    set_exp(100);
++    for (int i = 0; i < 3; ++i) frame();
++    check(exp_of() == 100, "not after the fight");
++    make_battle();
++    set("fol x4");
++    frame();
++    set_fol(70);
++    st32(kS + 0x78, 0);
++    for (int i = 0; i < 3; ++i) frame();
++    check(ld32(kS + 0x78) == 0, "a broken total is not repaired");
++}
++
++void field() {
++    std::memset(g_ram, 0, kRamSize);
++    constexpr std::uint32_t kRec = 0x611B20, kKeyF = 0x7CE3C7F7;
++    words({{0x1DD380, 0x336F574D}, {0x1DD384, 1}, {0x1CA210 + 8, kRec}, {0x1CA250 + 8, 1}, {0x1B6430, 0x600000}, {0x600000, 0x601000}, {0x1B643C, 0x602000},
++           {0x602010, 0x603000}, {0x603000, 0x15B020}});
++    st32(kRec + 0x34, 1234 ^ kKeyF);
++    st8(0x6010DF, 0x11);
++    st16(kRec + 0xA6, 0x4321);
++    set("max_fol");
++    frame();
++    check(ld32(kRec + 0x34) == (1234 ^ kKeyF), "a purse with a wrong checksum is left alone");
++    const auto sum = [] {
++        std::uint32_t x = 0x4321;
++        for (std::uint32_t i = 0; i < 126; ++i) x = (ld8(kRec + 0x26 + i) << 8) + x * 0x19660D + 0x3C6EF35F;
++        return static_cast<std::uint16_t>(x);
++    };
++    st16(kRec + 0xA4, sum());
++    frame();
++    check(ld32(kRec + 0x34) == (99999999 ^ kKeyF) && ld16(kRec + 0xA4) == sum(), "the purse is full and sealed");
++    check(ld8(0x6010DF) == 0x11, "saving is as it was");
++    set("save");
++    frame();
++    check(ld8(0x6010DF) == 0x13 && ld8(0x603088) == 1, "save anywhere");
++    set("off");
++    st32(0x1DD384, 2);
++    frame();
++    check(ld8(0x6010DF) == 0x13, "switched off in a battle: later");
++    st32(0x1DD384, 1);
++    st8(0x6010DF, 0x11);  // the field is being set up again; the game puts the kept flag back at the end of that
++    frame();
++    frame();
++    st8(0x6010DF, 0x13);
++    frame();
++    check(ld8(0x6010DF) == 0x11, "back on the field it ends");
++    st8(0x6010DF, 0x13);
++    frame();
++    check(ld8(0x6010DF) == 0x13, "a real save point keeps its flag");
++    frame();
++    cheats::after_load();
++    frame();
++    check(ld8(0x6010DF) == 0x11, "a state saved with it on, loaded with it off: it ends");
++}
++
++void item() {
++    std::memset(g_ram, 0, kRamSize);
++    static Cpu c;
++    words({{0x34D0D4, 0x0C10327C}, {0x348380, 0x336F574D}, {0x3483A0, 0x65746963}, {0x27468C, 0x0C10327C}, {0x1DD380, 0x336F574D}, {0x1DD384, 2}});
++    const auto call = [&](std::uint32_t ra, std::uint32_t pc = 0x40C9F0) {
++        c.r[31].w[0] = ra;
++        c.r[2].w[0] = 77;
++        c.pc = pc;
++        return cheats::keep_item(c, pc);
++    };
++    set("off");
++    frame();
++    check(!call(0x34D0DC), "items are used up without the cheat");
++    set("items");
++    frame();
++    check(call(0x34D0DC) && c.pc == 0x34D0DC && c.r[2].w[0] == 1, "in the menu it stays");
++    check(call(0x274694) && c.pc == 0x274694, "in battle too");
++    check(!call(0x2F9F9C) && c.r[2].w[0] == 77, "sold is sold");
++    check(!call(0x34D0DC, 0x40CA00), "another function");
++    st32(0x1DD384, 1);
++    check(!call(0x274694), "that address on the field is something else");
++}
++
++constexpr std::uint32_t kList = 0x5E0000, kMenu = 0x5E1000, kScene = 0x5E2000, kCursor = 0x5E3000, kEntries = 0x5E4000, kNodes = 0x5E5000, kAbout = 0x5E6000;
++
++void make_title() {
++    std::memset(g_ram, 0, kRamSize);
++    words({{0x1DD380, 0x336F574D}, {0x1DD384, 3}, {0x1B6404, 0x205E10}, {0x205E10, 0x1710B0}, {0x1F6830, 0x27BDFFA0}, {0x1B6614, kList}, {kList + 0x5C, 0xFFFFFFFF},
++           {kList + 8, 0x5E8000}, {0x5E8008, kMenu}, {kMenu, 0x171BB0}, {kMenu + 0x10, kList}, {kMenu + 0x18, 2}, {kMenu + 0x14, kScene}, {kMenu + 0x20, kCursor},
++           {kCursor, 0x175070}, {kScene + 0x18, kEntries}, {kScene + 0x20, 0x5E7000}, {0x5E7004, 3}, {0x1CA210, 0x611B20}, {0x1CA250, 1}, {0x611B20, 0x20004000}});
++    const char *names[] = {"Continue", "NewGame", "BattleCollection"};
++    for (std::uint32_t i = 0; i < 3; ++i) {
++        words({{kEntries + 16 * i + 8, kNodes + 0x100 * i}, {kEntries + 16 * i + 12, kAbout + 0x100 * i}});
++        st16(kAbout + 0x100 * i + 2, 0x20);
++        std::memcpy(g_ram + kAbout + 0x100 * i + 0x20, names[i], std::strlen(names[i]));
++        st32(kNodes + 0x100 * i + 0x24, std::bit_cast<std::uint32_t>(136.0f));
++    }
++    st32(kMenu + 0x38, std::bit_cast<std::uint32_t>(9.0f));
++    cheats::after_load();
++}
++
++void title() {
++    constexpr std::uint16_t kLeft = 0x80, kRight = 0x20, kCross = 0x4000;
++    // what the game gets for a sample
++    const auto pads = [](std::uint16_t buttons, bool fresh = true) {
++        static std::uint16_t given = 0;
++        cheats::Pad p;
++        p.buttons = buttons;
++        cheats::title(p, fresh);
++        if (fresh) given = p.buttons;
++        return given;
++    };
++    make_title();
++    pads(0);
++    check(f32(kNodes + 0x20) == 0.0f, "without a window the title stays as it is");
++    cheats::enable_title();
++    pads(0);
++    check(f32(kNodes + 0x100 + 0x20) == -257.65f && f32(kNodes + 0x20) == -106.3f && f32(kNodes + 0x200 + 0x20) == 9.9f, "the three words make room");
++    check(f32(kCursor + 0xC0) > 62.0f && f32(kCursor + 0xC0) < 63.0f && f32(kCursor + 0xD4) == 384.0f, "the hand goes with them");
++    st32(kNodes + 0x20, 0);
++    pads(0);
++    check(f32(kNodes + 0x20) == 0.0f, "once");
++    check(cheats::title_label().alpha > 0 && !cheats::title_label().selected, "the word appears");
++    pads(kLeft);
++    st8(kMenu + 0x28, 2);  // the game went round
++    pads(kLeft);
++    check(ld8(kMenu + 0x28) == 3 && f32(kCursor + 0xD0) == 506.0f && cheats::title_label().selected, "left from New Game is Cheats");
++    check(f32(kMenu + 0x38) == 0.0f, "the movie waits");
++    for (int i = 0; i < 4; ++i) pads(0);
++    check(!cheats::take_open_request(), "nothing is opened yet");
++    check(pads(kCross) == 0 && cheats::take_open_request(), "Cross opens the list, the game does not see it");
++    check(pads(kCross) == 0 && !cheats::take_open_request(), "once a press");
++    pads(kCross | kLeft);
++    st8(kMenu + 0x28, 2);
++    check(pads(kCross) == 0 && ld8(kMenu + 0x28) == 2, "on to Battle Trophies with Cross still down: it does not start");
++    for (int i = 0; i < 6; ++i) check(pads(kCross) == 0, "nor later");
++    pads(0);
++    check(pads(kCross) == kCross, "a new press does");
++    pads(0);
++    pads(kRight);
++    st8(kMenu + 0x28, 0);
++    pads(kRight);
++    check(ld8(kMenu + 0x28) == 3, "right from Battle Trophies is Cheats");
++    st8(kMenu + 0x28, 0);
++    pads(0);
++    check(ld8(kMenu + 0x28) == 0, "right again is New Game");
++    st8(kMenu + 0x28, 1);
++    pads(0);
++    check(ld8(kMenu + 0x28) == 1, "other steps stay");
++    for (int i = 0; i < 4; ++i) pads(0);
++    check(pads(kRight | kCross) == kRight, "both at once: the step alone");
++    pads(0);
++    // the game's list is being walked: nothing is written
++    st8(kMenu + 0x28, 2);
++    pads(0);
++    st32(kList + 0x5C, 1);
++    st8(kMenu + 0x28, 0);
++    pads(0);
++    check(ld8(kMenu + 0x28) == 0, "nothing in the middle of the game's updates");
++    st32(kList + 0x5C, 0xFFFFFFFF);
++    pads(0);
++    check(ld8(kMenu + 0x28) == 3, "right after them");
++    st32(kMenu + 0x18, 3);
++    pads(0);
++    check(cheats::title_label().alpha == 0, "the word goes when the game starts");
++    st32(0x1B6404, 0x3E6400);
++    std::vector<std::uint8_t> before(g_ram, g_ram + kRamSize);
++    check(pads(kCross) == kCross && pads(0) == 0, "elsewhere the pad goes through");
++    check(!std::memcmp(before.data(), g_ram, kRamSize), "and nothing is written");
++    cheats::Pad live;
++    live.buttons = kCross;
++    bool fresh = false;
++    cheats::title(live, fresh);
++    check(!fresh, "a sample that is not new is not passed on");
++}
++
++}
++
++int main() {
++    if (!cheats::setup_for_test()) return 1;
++    settings();
++    battle();
++    rewards();
++    field();
++    item();
++    title();
++    std::printf("cheats: %d checks, %d failed\n", g_checks, g_failed);
++    return g_failed != 0;
++}
+diff --git a/tests/quickmenu_input_test.cpp b/tests/quickmenu_input_test.cpp
+index e08caf0..04ca937 100644
+--- a/tests/quickmenu_input_test.cpp
++++ b/tests/quickmenu_input_test.cpp
+@@ -1,10 +1,12 @@
+ #include "keymap.hpp"
+ #include "quickmenu.hpp"
++#include "title_label.hpp"
+ 
+ #define SDL_MAIN_HANDLED
+ #include <SDL.h>
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <cstdio>
+ #include <string>
+ #include <vector>
+@@ -195,6 +197,7 @@ quickmenu::Values full_values(int mode) {
+     v.sharp_next = 2;  // "at the next start": the longest line
+     v.tex_pack_loaded = true;
+     v.sound_device = "System default";
++    for (int i = 0; i < 9; ++i) v.cheat_rows.push_back({i == 3 ? "Enemies start with 1 HP" : "Infinite HP", i == 4 ? "x32" : i & 1 ? "on" : "off", "No damage to your party. Turn off for fights you must lose", (i & 1) != 0});
+     return v;
+ }
+ 
+@@ -207,6 +210,7 @@ quickmenu::Menu open_page(quickmenu::Command page, bool classic, bool pack, int
+     m.set_tex_pack_usable(pack);
+     m.set_picture_entries(classic);
+     m.set_key_rows(26);
++    m.set_cheats(9);
+     m.set_input_mode(mode);
+     for (int i = 0; page != quickmenu::Command::none && i < 20; ++i, m.move(1)) {
+         quickmenu::Menu probe = m;
+@@ -258,6 +262,7 @@ void test_sizes() {
+         check_page(open_page(Command::change_keys, true, true, 0), win, win.keys, v, "keys, keyboard");
+         check_page(open_page(Command::change_keys, true, true, 1), win, win.keys, pcsx2, "keys, controller");
+         check_page(open_page(Command::sound, true, true, 0), win, win.sound, v, "sound");
++        check_page(open_page(Command::cheats, true, true, 0), win, win.sound, v, "cheats");
+         quickmenu::Picture a, b;
+         open_page(Command::none, true, true, 0).draw(win.w, win.h, v, a);
+         open_page(Command::none, false, false, 0).draw(win.w, win.h, pcsx2, b);
+@@ -278,13 +283,77 @@ void test_sizes() {
+     }
+ }
+ 
++void test_cheats_page() {
++    using quickmenu::Command;
++    quickmenu::Menu m;
++    m.set_cheats(9);
++    m.open();
++    for (int i = 0; i < 20 && !m.on_cheats_page(); ++i) {
++        quickmenu::Menu probe = m;
++        if (probe.choose() == Command::cheats) m = probe;
++        else m.move(1);
++    }
++    check(m.on_cheats_page() && m.cheat_row() == 0 && m.side(1) == Command::cheat, "the page opens on its first row");
++    m.move(-1);
++    check(m.cheat_row() == -1 && m.side(1) == Command::none && m.choose() == Command::none && !m.on_cheats_page() && m.is_open(), "Back: the main page");
++    m.open_cheats();
++    check(m.on_cheats_page() && !m.back(), "from the title: Circle closes the menu");
++    m.move(9);
++    check(m.choose() == Command::cheats_off, "all off");
++    m.move(1);
++    check(m.choose() == Command::resume, "and so does Back");
++    m.open();
++    check(!m.on_cheats_page(), "F1 opens the main page again");
++    m.set_cheats(0);
++    quickmenu::Values v = full_values(0);
++    check(m.row_text(Command::cheats, v).empty(), "no such entry in another game");
++    m.set_cheats(9);
++    check(m.row_text(Command::cheats, v) == "Cheats: 4 on", "the entry says how many are on");
++
++    keymap::Config c = keymap::defaults();
++    std::vector<std::string> problems;
++    keymap::parse(keymap::with_cheats(keymap::default_file_text(), "hp, exp x4"), c, problems);
++    check(problems.empty() && c.cheats == "hp, exp x4", "the line of keys.ini");
++
++    // the word on the title: in the picture's place whatever the window's shape
++    for (const Window &win : kWindows) {
++        quickmenu::Picture a, b;
++        title_label::draw(win.w, win.h, false, false, 255, false, 0, a);
++        title_label::draw(win.w, win.h, false, false, 255, true, 20, b);
++        const double k = std::min(win.w / 640.0, win.h / 480.0), left = (win.w - 640 * k) / 2;
++        check(a.x >= left + 505 * k && a.x + a.width <= left + 606 * k && b.x + b.width <= left + 612 * k, "the word is right of Battle Trophies, in the picture");
++        check(a.y > win.h / 2 && a.y + a.height <= win.h, "and below the middle");
++        quickmenu::Picture c;  // the classic renderer's 10% crop makes the picture 1.25 times as large around its middle
++        title_label::draw(win.w, win.h, false, false, 255, true, 20, c, 0.10);
++        const double mid = win.w / 2.0;
++        check(std::abs((c.x - mid) - 1.25 * (b.x - mid)) <= 4 * k + 2, "the word moves with the overscan crop");
++        check(c.x + c.width <= std::lround(mid + 320 * k) && c.rgba.size() == static_cast<std::size_t>(c.width) * c.height, "and ends at the picture's edge");
++    }
++}
++
++// The word alone, on black, as the window shows it over a title picture (to be laid over one).
++void word_pictures(const std::string &folder) {
++    for (int i = 0; i < 4; ++i) {
++        quickmenu::Picture p;
++        title_label::draw(1280, 960, i & 2, i & 2, 255, i & 1, 0, p);
++        std::vector<unsigned char> gray(1280 * 960 * 4);
++        for (int y = 0; y < p.height; ++y)
++            for (int x = 0; x < p.width; ++x)
++                for (int c = 0; c < 4; ++c) gray[(static_cast<std::size_t>(y + p.y) * 1280 + x + p.x) * 4 + c] = static_cast<unsigned char>(p.rgba[static_cast<std::size_t>(y) * p.width + x] >> c * 8);
++        if (std::FILE *f = std::fopen((folder + "/word" + std::to_string(i) + ".rgba").c_str(), "wb")) {
++            std::fwrite(gray.data(), 1, gray.size(), f);
++            std::fclose(f);
++        }
++    }
++}
++
+ void pictures(const std::string &folder) {
+     using quickmenu::Command;
+     for (const Window &win : {Window{640, 448}, Window{1280, 720}, Window{1366, 768}, Window{1920, 1080}})
+-        for (int page = 0; page < 5; ++page) {
+-            const char *const names[] = {"classic", "pcsx2", "keys", "sound", "question"};
++        for (int page = 0; page < 6; ++page) {
++            const char *const names[] = {"classic", "pcsx2", "keys", "sound", "question", "cheats"};
+             const bool keys = page == 2 || page == 4;
+-            quickmenu::Menu m = open_page(keys ? Command::change_keys : page == 3 ? Command::sound : Command::none, page != 1, true, page == 2);
++            quickmenu::Menu m = open_page(keys ? Command::change_keys : page == 3 ? Command::sound : page == 5 ? Command::cheats : Command::none, page != 1, true, page == 2);
+             m.move(page == 4 ? -2 : 3);
+             if (page == 4) m.choose();
+             quickmenu::Picture p;
+@@ -308,9 +377,11 @@ void pictures(const std::string &folder) {
+ int main(int argc, char **argv) {
+     if (argc > 2 && std::string(argv[1]) == "pictures") {
+         pictures(argv[2]);
++        word_pictures(argv[2]);
+         return 0;
+     }
+     test_sizes();
++    test_cheats_page();
+     test_quickmenu_modes_and_capture();
+     test_defaults_popup();
+     test_km_controller_isolation();

@@ -1,7 +1,7 @@
 From d8f6a52cb35277b8c51fac7d215f1673b08c865e Mon Sep 17 00:00:00 2001
 From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 10:01:41 -0600
-Subject: [PATCH 3/3] Star Ocean 3 discs: search for the change screen in
+Subject: [PATCH 3/4] Star Ocean 3 discs: search for the change screen in
  slices, keep the new disc when loading a state saved during the check; wait
  longer for a scanner before giving up on a file
 
