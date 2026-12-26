@@ -1,3 +1,13 @@
+# v0.2.1
+
+The Cheats list now looks like the game's own settings screen for a new game: blue page, heading with a line, white hand, light
+blue for the chosen row. It fills the picture in 4:3 and 16:9. What the cheats do has not changed.
+
+**Updating:** run setup again with your two discs. Saves, settings and cheat choices are kept.
+
+Checked on Windows 11 x64: opened from the title in 4:3 and 16:9, values changed and kept; layout and mouse clicks in 18 window sizes.
+What was not checked for v0.2.0 is still not checked (see below).
+
 # v0.2.0
 
 Built-in cheats, written in C++. Choose the new fourth entry, **Cheats**, on the title beside Battle Trophies, or press F1 while

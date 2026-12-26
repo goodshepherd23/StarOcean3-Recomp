@@ -1,0 +1,564 @@
+From a83d1ffd30e12030d04a902f2a68184336cfa39f Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 11:21:07 -0600
+Subject: [PATCH 5/5] Star Ocean 3: the cheats page looks like the game's own
+ settings screen
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                 |  14 +-
+ host/cheats_page.cpp           | 312 +++++++++++++++++++++++++++++++++
+ host/cheats_page.hpp           |  16 ++
+ host/quickmenu.cpp             |  13 ++
+ host/quickmenu.hpp             |   2 +
+ host/window.cpp                |   7 +-
+ tests/quickmenu_input_test.cpp |  47 ++++-
+ 7 files changed, 402 insertions(+), 9 deletions(-)
+ create mode 100644 host/cheats_page.cpp
+ create mode 100644 host/cheats_page.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3599db4..13e6113 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -377,7 +377,7 @@ if(NOT EMSCRIPTEN)
+     add_executable(ps2triangletexeltest EXCLUDE_FROM_ALL tests/triangle_texel_bounds.cpp)
+     target_include_directories(ps2triangletexeltest PRIVATE runtime/src)
+     # PCSX2 texture pack naming, DDS/BC/PNG decoders, and bounds (runtime/src/gs/gpu/pcsx2tex.*): ninja ps2pcsx2textest
+-    add_executable(ps2pcsx2textest EXCLUDE_FROM_ALL tests/pcsx2tex.cpp host/quickmenu.cpp)
++    add_executable(ps2pcsx2textest EXCLUDE_FROM_ALL tests/pcsx2tex.cpp host/quickmenu.cpp host/cheats_page.cpp)
+     target_include_directories(ps2pcsx2textest PRIVATE runtime/src runtime/include host)
+     target_link_libraries(ps2pcsx2textest PRIVATE ps2runtime)
+     # free-list override arena allocation, coalescing, and eviction (runtime/src/gs/gpu/override_arena.hpp): ninja ps2overridearenatest
+@@ -1192,7 +1192,7 @@ if(PS2_GENERATED)
+         find_package(SDL2 QUIET)
+     endif()
+     if(SDL2_FOUND AND NOT EMSCRIPTEN)
+-        target_sources(ps2run PRIVATE host/window.cpp host/mic.cpp host/keymap.cpp host/quickmenu.cpp host/title_label.cpp host/stretch.cpp)
++        target_sources(ps2run PRIVATE host/window.cpp host/mic.cpp host/keymap.cpp host/quickmenu.cpp host/title_label.cpp host/cheats_page.cpp host/stretch.cpp)
+         target_compile_definitions(ps2run PRIVATE PS2_WINDOW)
+         if(WIN32 AND PS2_WIN_STATIC AND TARGET SDL2::SDL2-static)
+             target_link_libraries(ps2run PRIVATE SDL2::SDL2-static)
+@@ -1223,7 +1223,7 @@ if(PS2_GENERATED)
+             set_target_properties(ps2run PROPERTIES WIN32_EXECUTABLE ON)
+         endif()
+         # the game controller path tested with SDL's virtual controllers, no game needed: ninja -C build/native-<game> ps2padtest
+-        add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp host/window.cpp host/mic.cpp host/keymap.cpp host/quickmenu.cpp host/title_label.cpp host/stretch.cpp)
++        add_executable(ps2padtest EXCLUDE_FROM_ALL host/pad_test.cpp host/window.cpp host/mic.cpp host/keymap.cpp host/quickmenu.cpp host/title_label.cpp host/cheats_page.cpp host/stretch.cpp)
+         target_include_directories(ps2padtest PRIVATE runtime/src)
+         target_link_libraries(ps2padtest PRIVATE ps2runtime SDL2::SDL2)
+         # the keys.ini widescreen line, no game and no window needed: ninja -C build/native-<game> ps2keymapwidescreentest
+@@ -1231,11 +1231,11 @@ if(PS2_GENERATED)
+         target_include_directories(ps2keymapwidescreentest PRIVATE runtime/src host)
+         target_link_libraries(ps2keymapwidescreentest PRIVATE ps2runtime SDL2::SDL2)
+         # the quick menu's Deinterlace and Bilinear filter (rows, keys.ini lines): ninja ps2videofiltertest
+-        add_executable(ps2videofiltertest EXCLUDE_FROM_ALL tests/video_filter_test.cpp host/quickmenu.cpp host/keymap.cpp)
++        add_executable(ps2videofiltertest EXCLUDE_FROM_ALL tests/video_filter_test.cpp host/quickmenu.cpp host/cheats_page.cpp host/keymap.cpp)
+         target_include_directories(ps2videofiltertest PRIVATE runtime/src host)
+         target_link_libraries(ps2videofiltertest PRIVATE ps2runtime SDL2::SDL2)
+         # the quick menu's Sound page: volume, keys.ini lines, moving through it (tests/audio_menu.py runs it): ninja ps2audiomenutest
+-        add_executable(ps2audiomenutest EXCLUDE_FROM_ALL tests/audio_menu_test.cpp host/window.cpp host/mic.cpp host/keymap.cpp host/quickmenu.cpp host/title_label.cpp host/stretch.cpp)
++        add_executable(ps2audiomenutest EXCLUDE_FROM_ALL tests/audio_menu_test.cpp host/window.cpp host/mic.cpp host/keymap.cpp host/quickmenu.cpp host/title_label.cpp host/cheats_page.cpp host/stretch.cpp)
+         target_include_directories(ps2audiomenutest PRIVATE runtime/src host)
+         target_link_libraries(ps2audiomenutest PRIVATE ps2runtime SDL2::SDL2)
+         # the folding of repeated log lines, no game and no window needed: ninja ps2logfoldtest
+@@ -1246,10 +1246,10 @@ if(PS2_GENERATED)
+         target_include_directories(ps2keymaptest PRIVATE runtime/src host)
+         target_link_libraries(ps2keymaptest PRIVATE ps2runtime SDL2::SDL2)
+         # the line "The classic renderer is slow at 4x" (host/slow_hint.hpp), made-up runs, no game and no window needed: ninja ps2slowhinttest
+-        add_executable(ps2slowhinttest EXCLUDE_FROM_ALL tests/slow_hint_test.cpp host/quickmenu.cpp)
++        add_executable(ps2slowhinttest EXCLUDE_FROM_ALL tests/slow_hint_test.cpp host/quickmenu.cpp host/cheats_page.cpp)
+         target_include_directories(ps2slowhinttest PRIVATE host)
+         # the quick menu controls page, 3s countdown capture, defaults popup, and K+M vs controller isolation
+-        add_executable(ps2quickmenuinputtest EXCLUDE_FROM_ALL tests/quickmenu_input_test.cpp host/quickmenu.cpp host/title_label.cpp host/keymap.cpp)
++        add_executable(ps2quickmenuinputtest EXCLUDE_FROM_ALL tests/quickmenu_input_test.cpp host/quickmenu.cpp host/title_label.cpp host/cheats_page.cpp host/keymap.cpp)
+         target_include_directories(ps2quickmenuinputtest PRIVATE runtime/src host)
+         target_link_libraries(ps2quickmenuinputtest PRIVATE ps2runtime SDL2::SDL2)
+     endif()
+diff --git a/host/cheats_page.cpp b/host/cheats_page.cpp
+new file mode 100644
+index 0000000..b08faa9
+--- /dev/null
++++ b/host/cheats_page.cpp
+@@ -0,0 +1,312 @@
++#include "cheats_page.hpp"
++
++#ifdef _WIN32
++#ifndef NOMINMAX
++#define NOMINMAX
++#endif
++#include <windows.h>
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <string>
++#include <vector>
++
++namespace cheats_page {
++namespace {
++
++using quickmenu::Picture;
++
++// The page is laid out in units: the picture is 448 high, and as wide as its shape makes it (597 for 4:3, 796 for 16:9).
++constexpr double kHeight = 448;
++constexpr std::uint32_t rgb(int r, int g, int b) { return static_cast<std::uint32_t>(r | g << 8 | b << 16) | 0xFF000000u; }
++constexpr std::uint32_t kBlue = rgb(73, 71, 157), kGlow = rgb(86, 88, 172), kFaint = rgb(108, 106, 176), kWhite = rgb(238, 240, 250), kLit = rgb(136, 186, 255),
++                        kDim = rgb(128, 127, 164), kDark = rgb(15, 19, 53), kRule = rgb(216, 216, 234), kRuleShadow = rgb(50, 49, 109);
++
++void blend(std::uint32_t &at, std::uint32_t color, double alpha) {
++    if (alpha <= 0) return;
++    const int a = static_cast<int>(std::min(alpha, 1.0) * 256 + 0.5);
++    std::uint32_t out = 0xFF000000u;
++    for (int s = 0; s < 24; s += 8) {
++        const int from = at >> s & 255, to = color >> s & 255;
++        out |= static_cast<std::uint32_t>(from + ((to - from) * a >> 8)) << s;
++    }
++    at = out;
++}
++
++void fill(Picture &p, int x0, int y0, int x1, int y1, std::uint32_t color) {
++    x0 = std::clamp(x0, 0, p.width), x1 = std::clamp(x1, 0, p.width), y0 = std::clamp(y0, 0, p.height), y1 = std::clamp(y1, 0, p.height);
++    for (int y = y0; y < y1; ++y) std::fill_n(p.rgba.begin() + static_cast<std::ptrdiff_t>(y) * p.width + x0, std::max(0, x1 - x0), color);
++}
++
++// Windows' letters, as how much of every pixel they cover
++struct Pen {
++    HDC dc = CreateCompatibleDC(nullptr);
++    ~Pen() {
++        if (dc) DeleteDC(dc);
++    }
++};
++
++enum class Look { outlined, shadowed, flat };
++
++struct Line {
++    const char *face;
++    double size, narrow;  // the letters' height in pixels, and their width against the font's own
++    Look look;
++    std::uint32_t color;
++    double alpha = 1;
++};
++
++// `anchor`: 0 the text begins at x, 1 it ends there, 2 it is centred on it. Returns where it ends, or -1.
++int write(Picture &p, double k, const Line &l, double x, double baseline, int anchor, const std::string &text) {
++    static Pen pen;
++    if (!pen.dc) return -1;
++    if (text.empty()) return static_cast<int>(x);
++    LOGFONTA f{};
++    f.lfHeight = -std::max(1L, std::lround(l.size));
++    f.lfWeight = FW_NORMAL;
++    f.lfQuality = ANTIALIASED_QUALITY;
++    f.lfOutPrecision = OUT_TT_ONLY_PRECIS;
++    lstrcpynA(f.lfFaceName, l.face, LF_FACESIZE);
++    HFONT font = CreateFontIndirectA(&f);
++    if (!font) return -1;
++    HGDIOBJ old_font = SelectObject(pen.dc, font);
++    TEXTMETRICA m{};
++    GetTextMetricsA(pen.dc, &m);
++    if (l.narrow != 1) {
++        f.lfWidth = std::max(1L, std::lround(m.tmAveCharWidth * l.narrow));
++        SelectObject(pen.dc, old_font);
++        DeleteObject(font);
++        font = CreateFontIndirectA(&f);
++        if (!font) return -1;
++        SelectObject(pen.dc, font);
++        GetTextMetricsA(pen.dc, &m);
++    }
++    SIZE size{};
++    GetTextExtentPoint32A(pen.dc, text.data(), static_cast<int>(text.size()), &size);
++    const int margin = static_cast<int>(std::ceil(4 * k)) + 2, w = size.cx + 2 * margin, h = size.cy + 2 * margin;
++    BITMAPINFO info{};
++    info.bmiHeader = {sizeof(BITMAPINFOHEADER), w, -h, 1, 32, BI_RGB, 0, 0, 0, 0, 0};
++    void *bits = nullptr;
++    HBITMAP bitmap = CreateDIBSection(pen.dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
++    int end = -1;
++    if (bitmap && bits) {
++        HGDIOBJ old = SelectObject(pen.dc, bitmap);
++        SetBkMode(pen.dc, TRANSPARENT);
++        SetTextColor(pen.dc, RGB(255, 255, 255));
++        SetTextAlign(pen.dc, TA_LEFT | TA_TOP);
++        TextOutA(pen.dc, margin, margin, text.data(), static_cast<int>(text.size()));
++        GdiFlush();
++        const std::uint32_t *px = static_cast<const std::uint32_t *>(bits);
++        const int left = static_cast<int>(std::lround(anchor == 1 ? x - size.cx : anchor == 2 ? x - size.cx / 2.0 : x)) - margin;
++        const int top = static_cast<int>(std::lround(baseline)) - m.tmAscent - margin;
++        // the dark edge: the letters moved to all sides; the shadow: to the right and down. Only where there are letters.
++        std::vector<std::array<int, 3>> moves;  // right, down, how much of it (of 4)
++        if (l.look == Look::outlined)
++            for (int i = 0; i < 24; ++i) {
++                const double turn = i * 3.14159265358979 / 8, r = (i < 16 ? 1.35 : 0.7) * k;
++                moves.push_back({static_cast<int>(std::lround(r * std::cos(turn))), static_cast<int>(std::lround(r * std::sin(turn))), 4});
++            }
++        else if (l.look == Look::shadowed) {
++            const int drop = std::max(1, static_cast<int>(std::lround(1.8 * k)));
++            moves = {{drop, drop, 2}, {drop + 1, drop, 1}, {drop, drop + 1, 1}};
++        }
++        std::sort(moves.begin(), moves.end());
++        moves.erase(std::unique(moves.begin(), moves.end()), moves.end());
++        static std::vector<int> dark;  // of 255 * 4
++        dark.assign(moves.empty() ? 0 : static_cast<std::size_t>(w) * h, 0);
++        if (!moves.empty())
++            for (int j = 0; j < h; ++j)
++                for (int i = 0; i < w; ++i) {
++                    const int c = static_cast<int>(px[static_cast<std::size_t>(j) * w + i] >> 8 & 255);
++                    if (!c) continue;
++                    for (const auto &[dx, dy, part] : moves) {
++                        const int a = i + dx, b = j + dy;
++                        if (a < 0 || b < 0 || a >= w || b >= h) continue;
++                        int &at = dark[static_cast<std::size_t>(b) * w + a];
++                        at = l.look == Look::outlined ? std::max(at, c * 4) : at + c * part;
++                    }
++                }
++        for (int j = std::max(0, -top); j < std::min(h, p.height - top); ++j)
++            for (int i = std::max(0, -left); i < std::min(w, p.width - left); ++i) {
++                const std::size_t from = static_cast<std::size_t>(j) * w + i;
++                std::uint32_t &at = p.rgba[static_cast<std::size_t>(top + j) * p.width + left + i];
++                if (!dark.empty() && dark[from]) blend(at, kDark, dark[from] / 1020.0 * (l.look == Look::outlined ? 0.8 : 0.7) * l.alpha);
++                if (const std::uint32_t c = px[from] >> 8 & 255) blend(at, l.color, c / 255.0 * l.alpha);
++            }
++        end = left + margin + size.cx;
++        SelectObject(pen.dc, old);
++    }
++    if (bitmap) DeleteObject(bitmap);
++    SelectObject(pen.dc, old_font);
++    DeleteObject(font);
++    return end;
++}
++
++// The pointer: a white glove, its fingers to the left and its thumb up, made of round strokes. (x, y) is its middle, in pixels.
++void hand(Picture &p, double k, double x, double y) {
++    struct Stroke {
++        double x0, y0, r0, x1, y1, r1;
++    };
++    constexpr Stroke kStrokes[] = {{2, 5, 4.0, -11, 6.2, 2.7}, {2, 3, 4.0, -11.4, 0.4, 2.9}, {2, 1, 4.0, -8.2, -5.2, 3.0}, {3, 0, 4.0, -2, -9, 3.0},
++                                   {2, 5, 5.2, 7, 7, 4.2},     {6, 2, 3.9, 11.5, -10, 1.7}, {8.6, 9.4, 4.2, 10, 9, 4.2}};
++    const auto depth = [&](double px, double py, int &which) {  // how far inside the glove; negative outside
++        double best = -1e9;
++        for (int i = 0; i < 7; ++i) {
++            const Stroke &s = kStrokes[i];
++            const double dx = s.x1 - s.x0, dy = s.y1 - s.y0, t = std::clamp(((px - s.x0) * dx + (py - s.y0) * dy) / (dx * dx + dy * dy), 0.0, 1.0);
++            const double d = s.r0 + (s.r1 - s.r0) * t - std::hypot(px - s.x0 - t * dx, py - s.y0 - t * dy);
++            if (d > best || (i == 6 && d > 0)) best = d, which = i;  // the cuff lies on top
++        }
++        return best;
++    };
++    const int reach = static_cast<int>(std::ceil(22 * k));
++    for (int pass = 0; pass < 2; ++pass)
++        for (int j = -reach; j <= reach; ++j)
++            for (int i = -reach; i <= reach; ++i) {
++                const int X = static_cast<int>(std::lround(x)) + i, Y = static_cast<int>(std::lround(y)) + j;
++                if (X < 0 || Y < 0 || X >= p.width || Y >= p.height) continue;
++                std::uint32_t &at = p.rgba[static_cast<std::size_t>(Y) * p.width + X];
++                int which = 0;
++                const double u = i / k, v = j / k;
++                if (!pass) {
++                    blend(at, kDark, std::clamp((depth(u - 2.6, v - 3, which) + 0.8) * k + 0.5, 0.0, 1.0) * 0.8);
++                    continue;
++                }
++                const double d = depth(u, v, which);
++                blend(at, rgb(40, 84, 92), std::clamp((d + 0.7) * k + 0.5, 0.0, 1.0));
++                if (d <= 0) continue;
++                const double light = std::clamp(d / 3.0 - (v + u * 0.3) * 0.02, 0.0, 1.0);
++                const auto shade = [&](int from, int to) { return static_cast<int>(from + (to - from) * light); };
++                blend(at, rgb(shade(84, 246), shade(140, 252), shade(146, 250)), std::clamp(d * k + 0.2, 0.0, 1.0));
++                if (which == 6) blend(at, rgb(58, 76, 84), std::clamp((1.1 - std::abs((u - 9.4) * 0.6 + (v - 9.2) * 0.8)) * k + 0.5, 0.0, 1.0) * (std::hypot(u - 9.4, v - 9.2) < 2.6));
++            }
++}
++
++// what does not change while the list is open: the blue, the faint name behind the rows, the heading and its line
++bool background(Picture &p, double k, double units) {
++    for (int y = 0; y < p.height; ++y)
++        for (int x = 0; x < p.width; ++x) {
++            const double u = (x / k - units / 2) / 240, v = (y / k - 215) / 120, r = u * u + v * v;
++            std::uint32_t &at = p.rgba[static_cast<std::size_t>(y) * p.width + x];
++            at = kBlue;
++            blend(at, kGlow, std::max(0.0, 1 - r) * 0.5);
++        }
++    // "STAR OCEAN": tall first and last letters, as a watermark
++    Line tall{"Times New Roman", 142 * k, 0.76, Look::flat, kFaint, 0}, low{"Times New Roman", 92 * k, 0.76, Look::flat, kFaint, 0};
++    const struct {
++        const Line &line;
++        const char *text;
++        double drop, after;
++    } parts[] = {{tall, "S", 12, -3}, {low, "TAR", 0, -5}, {tall, "O", 12, -5}, {low, "CEA", 0, -3}, {tall, "N", 12, 0}};
++    double x = 0, width = 0;
++    for (int pass = 0; pass < 2; ++pass) {  // first only measured, then in the middle
++        for (const auto &part : parts) {
++            const int end = write(p, k, part.line, x * k, (230 + part.drop) * k, 0, part.text);
++            if (end < 0) return false;
++            x = end / k + part.after;
++        }
++        width = pass ? width : x;
++        x = (units - width) / 2;
++        tall.alpha = low.alpha = 0.62;
++    }
++    write(p, k, {"Times New Roman", 40 * k, 0.8, Look::flat, kFaint, 0.62}, units / 2 * k, 282 * k, 2, "Till the End of Time");
++
++    if (write(p, k, {"Arial", 31 * k, 0.82, Look::shadowed, kWhite}, 13 * k, 43 * k, 0, "Cheats") < 0) return false;
++    write(p, k, {"Arial", 17 * k, 0.88, Look::outlined, kWhite}, (units - 14) * k, 46 * k, 1, "Choose what to turn on.");
++    const auto at = [&](double v) { return static_cast<int>(std::lround(v * k)); };
++    fill(p, at(14), at(54.6), at(units - 10), at(57), kRuleShadow);
++    fill(p, at(12), at(52), at(units - 12), std::max(at(54.2), at(52) + 1), kRule);
++    return true;
++}
++
++}  // namespace
++
++bool draw(int window_width, int window_height, bool picture_wide, const std::vector<quickmenu::Values::CheatRow> &rows, int selected, Picture &out, Layout &layout) {
++    const double aspect = picture_wide ? 16.0 / 9.0 : 4.0 / 3.0;
++    // the picture's exact place, and every pixel it touches: the game shows nowhere beside the page
++    const double exact_w = std::max(1.0, std::min<double>(window_width, window_height * aspect)), exact_h = exact_w / aspect;
++    const auto touched = [](int window, double size, int &from) {
++        from = std::max(0, static_cast<int>(std::floor((window - size) / 2 + 1e-6)));
++        return std::max(1, std::min(window, static_cast<int>(std::ceil((window + size) / 2 - 1e-6))) - from);
++    };
++    int left = 0, top = 0;
++    const int w = touched(window_width, exact_w, left), h = touched(window_height, exact_h, top);
++    const double k = h / kHeight, units = w / k;
++
++    static Picture kept;  // the page without its rows
++    static Picture unlit;  // and with them, none chosen
++    static std::vector<std::string> unlit_text;
++    if (kept.width != w || kept.height != h) {
++        kept.width = w;
++        kept.height = h;
++        kept.rgba.assign(static_cast<std::size_t>(w) * h, kBlue);
++        if (!background(kept, k, units)) {
++            kept = {};
++            return false;
++        }
++        unlit_text.clear();
++    }
++
++    const int count = static_cast<int>(rows.size());
++    constexpr double kTop = 68, kFooterGap = 9;
++    const double pitch = std::min(28.0, (384 - kTop - kFooterGap) / std::max(1, count + 2));
++    const double text = pitch * 0.78, value_x = 330;
++    const auto at = [&](double v) { return static_cast<int>(std::lround(v * k)); };
++    layout = {};
++    layout.row_x = at(12);
++    layout.row_w = at(units - 24);
++    layout.row_h = std::max(1, at(pitch));
++    layout.rows_y = at(kTop);
++    layout.footer_y = layout.rows_y + count * layout.row_h + at(kFooterGap);
++    const auto line = [&](Picture &to, double size, std::uint32_t color, double x, double baseline, const std::string &t, int anchor = 0) {
++        write(to, k, {"Arial", size * k, 0.9, Look::outlined, color}, x * k, baseline, anchor, t);
++    };
++    const auto row = [&](Picture &to, int index, bool lit) {
++        const int y = index < count ? layout.rows_y + index * layout.row_h : layout.footer_y + (index - count) * layout.row_h;
++        const double baseline = y + pitch * 0.76 * k;
++        line(to, text, lit ? kLit : kWhite, 62, baseline, index < count ? rows[index].label : index == count ? "All cheats off" : "Back");
++        if (index < count) {
++            std::string value = rows[index].value;
++            if (value == "on") value = "On";
++            if (value == "off") value = "Off";
++            line(to, text, lit ? kLit : rows[index].on ? kWhite : kDim, value_x + 30, baseline, value, 2);
++            if (lit) {
++                line(to, text * 0.8, kLit, value_x - 2, baseline - text * 0.05 * k, "<", 2);
++                line(to, text * 0.8, kLit, value_x + 62, baseline - text * 0.05 * k, ">", 2);
++            }
++        }
++        if (lit) hand(to, k * 1.05, 42 * k, y + pitch * 0.6 * k);
++    };
++    std::vector<std::string> now;
++    for (const auto &r : rows) now.insert(now.end(), {r.label, r.value, r.on ? "1" : "0"});
++    now.push_back("end");
++    if (now != unlit_text) {
++        unlit = kept;
++        for (int i = 0; i < count + 2; ++i) row(unlit, i, false);
++        line(unlit, 15.5, kWhite, 33, 430 * k, "Left / Right: change");
++        line(unlit, 15.5, kWhite, units - 28, 430 * k, "Circle / Esc: back", 1);
++        unlit_text = std::move(now);
++    }
++    out = unlit;
++    out.x = left;
++    out.y = top;
++    if (selected >= 0 && selected < count + 2) {  // the chosen row anew on the empty page
++        const int y = selected < count ? layout.rows_y + selected * layout.row_h : layout.footer_y + (selected - count) * layout.row_h;
++        const auto from = static_cast<std::ptrdiff_t>(std::clamp(y, 0, h)) * w, to = static_cast<std::ptrdiff_t>(std::clamp(y + layout.row_h, 0, h)) * w;
++        std::copy(kept.rgba.begin() + from, kept.rgba.begin() + to, out.rgba.begin() + from);
++        row(out, selected, true);
++    }
++    if (selected >= 0 && selected <= count) line(out, 15.5, kWhite, 33, 407 * k, selected < count ? rows[selected].help : "Everything as the game was made.");
++    return true;
++}
++
++}  // namespace cheats_page
++
++#else
++
++namespace cheats_page {
++bool draw(int, int, bool, const std::vector<quickmenu::Values::CheatRow> &, int, quickmenu::Picture &, Layout &) { return false; }
++}
++
++#endif
+diff --git a/host/cheats_page.hpp b/host/cheats_page.hpp
+new file mode 100644
+index 0000000..ddf3a9c
+--- /dev/null
++++ b/host/cheats_page.hpp
+@@ -0,0 +1,16 @@
++#pragma once
++#include "quickmenu.hpp"
++
++// Star Ocean 3's list of cheats, in the manner of the screen the game shows for a new game ("Initial Settings"): it fills the picture.
++// Letters come from the system's fonts and the rest is drawn here; nothing of the game's own pictures is used.
++namespace cheats_page {
++
++struct Layout {  // in pixels of the picture made
++    int row_x = 0, row_w = 0, row_h = 0, rows_y = 0, footer_y = 0;
++};
++
++// `picture_wide`: the game's picture is shown as 16:9. false: this system has no such letters (the caller draws its plain panel).
++bool draw(int window_width, int window_height, bool picture_wide, const std::vector<quickmenu::Values::CheatRow> &rows, int selected,
++          quickmenu::Picture &out, Layout &layout);
++
++}
+diff --git a/host/quickmenu.cpp b/host/quickmenu.cpp
+index 88bd277..118ce97 100644
+--- a/host/quickmenu.cpp
++++ b/host/quickmenu.cpp
+@@ -1,5 +1,7 @@
+ #include "quickmenu.hpp"
+ 
++#include "cheats_page.hpp"
++
+ #include <algorithm>
+ #include <cstring>
+ 
+@@ -809,6 +811,17 @@ void Menu::draw_sound(int window_width, int window_height, const Values &values,
+ }
+ 
+ void Menu::draw_cheats(int window_width, int window_height, const Values &values, Picture &out) {
++    cheats_page::Layout place;
++    if (static_cast<int>(values.cheat_rows.size()) == cheats_ &&
++        cheats_page::draw(window_width, window_height, values.picture_wide, values.cheat_rows, selected_, out, place)) {
++        entry_x_ = out.x + place.row_x;
++        entry_w_ = place.row_w;
++        entry_h_ = place.row_h;
++        rows_y_ = out.y + place.rows_y;
++        footer_y_ = out.y + place.footer_y;
++        return;
++    }
++    // without the system's letters: a panel like the other pages'
+     static const std::string kTitleText = "Cheats", kHint = "Left / right: change     Esc / Circle: back";
+     const int pad = 8, bar_pad = 5, value_col = 28, rows = std::min(cheats_, static_cast<int>(values.cheat_rows.size()));
+     const int chars = 58;
+diff --git a/host/quickmenu.hpp b/host/quickmenu.hpp
+index 8c91680..3b8e37a 100644
+--- a/host/quickmenu.hpp
++++ b/host/quickmenu.hpp
+@@ -67,6 +67,7 @@ struct Values {
+         bool on = false;
+     };
+     std::vector<CheatRow> cheat_rows;
++    bool picture_wide = false;     // the picture in the window is 16:9 now (the Cheats page fills it)
+     // the Sound page
+     int volume = 100;              // percent
+     bool mute = false, mute_background = false;
+@@ -97,6 +98,7 @@ public:
+     Command side(int delta = 1);               // left (-1) and right (+1): entries that cycle values or switch binding columns, else none
+     bool quit_armed() const { return quit_armed_; }
+     bool select_at(int x, int y);
++    int selected() const { return selected_; }
+     // --- the controls/keys page (Change keys): input mode, controller selector, 2-column table, 3s capture, defaults popup ---
+     bool on_keys_page() const { return page_ == Page::keys; }
+     // the renderer that draws does not know the picture look, the 2D filter and the overscan crop (PCSX2's): they are dim and passed over.
+diff --git a/host/window.cpp b/host/window.cpp
+index 5d99693..dd9f094 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -1228,6 +1228,7 @@ void menu_paint(bool show_again = true) {
+         v.slow_locked = g_slow_locked;
+         v.sound_note = g_sound_note;
+         v.cheat_rows = cheat_rows();
++        v.picture_wide = ps2::g_options.widescreen;
+         g_menu.draw(w, h, v, g_menu_picture);
+     } else {
+         quickmenu::Picture note, label;
+@@ -1914,7 +1915,11 @@ bool menu_event(const SDL_Event &e) {
+             return true;
+         }
+         g_volume_drag = false;
+-        if ((e.motion.xrel || e.motion.yrel) && menu_pointer_select()) menu_paint();  // only a pointer that moved (not one that the window moved under)
++        if (e.motion.xrel || e.motion.yrel) {  // only a pointer that moved (not one that the window moved under)
++            const int was = g_menu.selected();
++            // the Cheats page fills the picture: made again only for another row
++            if (menu_pointer_select() && !(g_menu.on_cheats_page() && g_menu.selected() == was)) menu_paint();
++        }
+         return true;
+     case SDL_MOUSEBUTTONDOWN:
+         if (e.button.button == SDL_BUTTON_LEFT && menu_pointer_select()) {
+diff --git a/tests/quickmenu_input_test.cpp b/tests/quickmenu_input_test.cpp
+index 04ca937..a0ceef5 100644
+--- a/tests/quickmenu_input_test.cpp
++++ b/tests/quickmenu_input_test.cpp
+@@ -262,7 +262,6 @@ void test_sizes() {
+         check_page(open_page(Command::change_keys, true, true, 0), win, win.keys, v, "keys, keyboard");
+         check_page(open_page(Command::change_keys, true, true, 1), win, win.keys, pcsx2, "keys, controller");
+         check_page(open_page(Command::sound, true, true, 0), win, win.sound, v, "sound");
+-        check_page(open_page(Command::cheats, true, true, 0), win, win.sound, v, "cheats");
+         quickmenu::Picture a, b;
+         open_page(Command::none, true, true, 0).draw(win.w, win.h, v, a);
+         open_page(Command::none, false, false, 0).draw(win.w, win.h, pcsx2, b);
+@@ -283,6 +282,51 @@ void test_sizes() {
+     }
+ }
+ 
++// The Cheats page fills the picture, like the game's own settings: the chosen row is light blue instead of on a bar.
++int blue_row(const quickmenu::Picture &p) {  // the middle of the light blue letters, in window pixels; -1 without
++    long sum = 0, n = 0;
++    for (int y = 0; y < p.height; ++y)
++        for (int x = 0; x < p.width; ++x)
++            if ((p.rgba[static_cast<std::size_t>(y) * p.width + x] & 0xFFFFFFu) == (136u | 186u << 8 | 255u << 16)) sum += y, ++n;
++    return n ? p.y + static_cast<int>(sum / n) : -1;
++}
++
++void test_cheats_picture() {
++    using quickmenu::Command;
++    for (const Window &win : kWindows)
++        for (const bool wide : {false, true}) {
++            const std::string at = "cheats in " + std::to_string(win.w) + "x" + std::to_string(win.h) + (wide ? ", 16:9" : ", 4:3");
++            quickmenu::Values v = full_values(0);
++            v.picture_wide = wide;
++            quickmenu::Menu m = open_page(Command::cheats, true, true, 0);
++            quickmenu::Picture p, q;
++            m.draw(win.w, win.h, v, p);
++            const double shape = wide ? 16.0 / 9 : 4.0 / 3;
++            check(p.x >= 0 && p.y >= 0 && p.x + p.width <= win.w && p.y + p.height <= win.h && std::abs(p.width - p.height * shape) < 4 && (p.width == win.w || p.height == win.h),
++                  (at + ": it fills the picture").c_str());
++            const double w = std::min<double>(win.w, win.h * shape), h = w / shape;
++            check(p.x <= (win.w - w) / 2 + 1e-6 && p.x + p.width >= (win.w + w) / 2 - 1e-6 && p.y <= (win.h - h) / 2 + 1e-6 && p.y + p.height >= (win.h + h) / 2 - 1e-6,
++                  (at + ": the game shows nowhere beside it").c_str());
++            check(std::all_of(p.rgba.begin(), p.rgba.end(), [](std::uint32_t c) { return c >> 24 == 255; }), (at + ": nothing shines through").c_str());
++            int before = -1;
++            for (int row = 0; row < 11; ++row, m.move(1)) {
++                m.draw(win.w, win.h, v, p);
++                const int y = blue_row(p);
++                check(y > before, (at + ": row " + std::to_string(row) + " lights up below the last one").c_str());
++                before = y;
++                quickmenu::Menu other = m;
++                other.move(row ? -1 : 1);
++                check(other.select_at(p.x + p.width / 3, y), (at + ": it can be clicked").c_str());
++                other.draw(win.w, win.h, v, q);
++                check(blue_row(q) == y && other.cheat_row() == m.cheat_row(), (at + ": and the click finds it").c_str());
++                bool clear = true;  // no line touches the edge
++                for (int j = 0; j < p.height; ++j)
++                    for (const int i : {0, p.width - 1}) clear &= p.rgba[static_cast<std::size_t>(j) * p.width + i] == (73u | 71u << 8 | 157u << 16 | 0xFF000000u);
++                check(clear, (at + ": every line is whole").c_str());
++            }
++        }
++}
++
+ void test_cheats_page() {
+     using quickmenu::Command;
+     quickmenu::Menu m;
+@@ -382,6 +426,7 @@ int main(int argc, char **argv) {
+     }
+     test_sizes();
+     test_cheats_page();
++    test_cheats_picture();
+     test_quickmenu_modes_and_capture();
+     test_defaults_popup();
+     test_km_controller_isolation();
