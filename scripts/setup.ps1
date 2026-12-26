@@ -71,12 +71,28 @@ if (-not $have) {
   try { & "$env:SystemRoot\System32\tar.exe" -xmf engine.zip -C engine-new --strip-components 1 } finally { Pop-Location }
   if ($LASTEXITCODE -ne 0) { throw 'Unpacking ps2-native-recomp failed.' }
   Remove-Item -LiteralPath $zip
+  # An older version of this port: keep its downloaded tools and what was translated while playing, replace the rest (saves are not in
+  # this folder). The game checks that each piece fits the new version and leaves out what does not. They wait in a folder of their own,
+  # so nothing is lost when a step fails here (a file still in use, for example) and setup is run again.
+  $wait = Join-Path $Data 'engine-kept'
+  $kept = 'tools\portable', 'games\so3\vu0', 'games\so3\vu1', 'games\so3\vu1-live', 'games\so3\ee-live', 'games\so3\iop-live'
+  function Move-Kept($from, $to) {
+    foreach ($k in $kept) {
+      if ((Test-Path -LiteralPath "$from\$k") -and -not (Test-Path -LiteralPath "$to\$k")) {
+        New-Item -ItemType Directory -Force (Split-Path -Parent "$to\$k") | Out-Null
+        [IO.Directory]::Move("$from\$k", "$to\$k")   # all of it or nothing; Move-Item leaves half of a folder that is in use
+      }
+    }
+  }
   if (Test-Path -LiteralPath $Engine) {
-    # an older version of this port: keep its downloaded tools, replace the rest (saves are not in this folder)
-    if (Test-Path -LiteralPath "$Engine\tools\portable") { Move-Item -LiteralPath "$Engine\tools\portable" "$new\tools\portable" }
+    Move-Kept $Engine $wait
     Remove-Item -LiteralPath $Engine -Recurse -Force
   }
   Move-Item -LiteralPath $new $Engine
+  if (Test-Path -LiteralPath $wait) {
+    Move-Kept $wait $Engine
+    Remove-Item -LiteralPath $wait -Recurse -Force
+  }
 }
 
 Step 0.08 'Downloading the compiler and tools (about 300 MB)'
@@ -133,34 +149,48 @@ if (Test-Path -LiteralPath "$game\disc.iso") { Remove-Item -LiteralPath "$game\d
 
 # The warm-up. It only fills the translation cache: when it fails or runs out of time, the game translates the rest while it is played.
 $warmMark = Join-Path $Engine 'so3-warm.txt'
-if (-not (Test-Path -LiteralPath $warmMark)) {
-  Step 0.62 'Preparing the first scenes (a few minutes)'
+$route = Join-Path $PSScriptRoot 'warmup.txt'
+$warmStamp = $stamp + ' ' + (Get-FileHash -LiteralPath $route -Algorithm SHA256).Hash
+if (-not ((Test-Path -LiteralPath $warmMark) -and [IO.File]::ReadAllText($warmMark).Trim() -eq $warmStamp)) {
+  Step 0.62 'Preparing the first scenes (up to ten minutes)'
   $card = Join-Path $Data 'logs\warmup.ps2'
-  $frames = 5500
-  $list = @('--disc', $Disc1, '--disc2', $Disc2, '--game-dir', $game, '--memcard', $card, '--frames', $frames, '--no-record',
-            '--press', '900:start', '--press', '1500:cross', '--press', '1900:cross', '--press', '2100:cross', '--press', '2300:up', '--press', '2400:cross')
-  for ($f = 2600; $f -lt $frames; $f += 200) { $list += '--press', "${f}:cross" }
+  # warmup.txt: the buttons from New Game through the hotel and the beach to the first battle and the menu
+  $frames = 30000
+  $list = @('--disc', $Disc1, '--disc2', $Disc2, '--game-dir', $game, '--memcard', $card, '--frames', $frames, '--no-record')
+  foreach ($press in Get-Content -LiteralPath $route) { if ($press.Trim()) { $list += '--press', $press.Trim() } }
   $line = ($list | ForEach-Object { '"' + $_ + '"' }) -join ' '
   $names = 'PS2_EE_LIVE', 'PS2_VU_LIVE', 'PS2_IOP_LIVE', 'PS2_GS'
   $old = @{}; foreach ($n in $names) { $old[$n] = [Environment]::GetEnvironmentVariable($n) }
+  $shaders = Join-Path $Data 'logs\gs-cache'; $own = Join-Path $Data 'saves\gs-cache'
   try {
+    if (Test-Path -LiteralPath $own) {
+      if (Test-Path -LiteralPath $shaders) { Remove-Item -LiteralPath $shaders -Recurse -Force }
+      Copy-Item -LiteralPath $own $shaders -Recurse
+    }
     foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, '1') }
     $env:PS2_GS = 'pcsx2'
     $warmLog = Join-Path $Data 'logs\warmup.log'
     $w = Start-Process -FilePath $exe -ArgumentList $line -WorkingDirectory $Engine -PassThru -NoNewWindow `
       -RedirectStandardError $warmLog -RedirectStandardOutput (Join-Path $Data 'logs\warmup-out.log')
     $null = $w.Handle
-    $begin = Get-Date
+    $begin = Get-Date; $late = $false
     while (-not $w.WaitForExit(5000)) {
       $s = ((Get-Date) - $begin).TotalSeconds
-      if ($s -gt 720) { $w.Kill(); $w.WaitForExit(); break }
-      Step ([Math]::Min(0.97, 0.62 + 0.35 * $s / 300)) 'Preparing the first scenes (a few minutes)'
+      if ($s -gt 900) { $late = $true; $w.Kill(); $w.WaitForExit(); break }   # a slow PC: what is done by now is kept, that will do
+      Step (0.62 + 0.35 * (1 - [Math]::Exp(-$s / 250))) 'Preparing the first scenes (up to ten minutes)'
     }
-    if ($w.ExitCode -eq 0) { [IO.File]::WriteAllText($warmMark, $stamp) }
+    if ($late -or $w.ExitCode -eq 0) { [IO.File]::WriteAllText($warmMark, $warmStamp) }
     else { Write-Host "The warm-up stopped early (code $($w.ExitCode)); the game will translate the rest while you play. See $warmLog" }
   } catch { Write-Host "The warm-up did not run: $($_.Exception.Message)" }
   finally { foreach ($n in $names) { [Environment]::SetEnvironmentVariable($n, $old[$n]) } }
   Remove-Item -LiteralPath $card, "$card.lock" -ErrorAction SilentlyContinue
+  # The shaders made on the way are of use in the game as well: the new file holds the player's own ones, too (copied before the start).
+  try {
+    if (Test-Path -LiteralPath $shaders) {
+      New-Item -ItemType Directory -Force $own | Out-Null
+      foreach ($f in Get-ChildItem -LiteralPath $shaders -File) { Copy-Item -LiteralPath $f.FullName "$own.new" -Force; Move-Item -LiteralPath "$own.new" (Join-Path $own $f.Name) -Force }
+    }
+  } catch { Write-Host "The shaders were not copied: $($_.Exception.Message)" }
 }
 
 # A small StarOcean3.exe next to StarOcean3.cmd, for launchers and shortcuts that want an .exe.

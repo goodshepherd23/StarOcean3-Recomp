@@ -31,7 +31,7 @@ StarOcean3.cmd --prepare --disc1="D:\path\disc1.iso" --disc2="D:\path\disc2.iso"
 StarOcean3.cmd
 ```
 
-Setup downloads its own compiler and tools (nothing has to be installed) and takes about ten minutes. Keep the two images where they
+Setup downloads its own compiler and tools (nothing has to be installed) and takes about 15 minutes. Keep the two images where they
 are; the game reads them while you play. Press **F1** in the game for controls, resolution, widescreen and sound. Saves are in
 `data\saves`, logs in `data\logs`.
 

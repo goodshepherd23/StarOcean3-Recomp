@@ -1,0 +1,421 @@
+From 6417f66fac564145672eca80a4aff9d77b36c19e Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 12:19:21 -0600
+Subject: [PATCH 6/6] Disc image read in the background while the game is
+ played
+
+A slow answer of the hard disk no longer stops the picture and the sound: what the drive is asked for is fetched by a thread of its own, with 4 MB behind it. Only for a game in a window that is neither recorded nor replayed.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt               |   1 +
+ host/main.cpp                |   3 +
+ runtime/include/ps2/disc.hpp |   3 +
+ runtime/src/disc.cpp         |  20 ++++++-
+ runtime/src/disc_ahead.cpp   | 107 +++++++++++++++++++++++++++++++++++
+ runtime/src/disc_ahead.hpp   |  33 +++++++++++
+ runtime/src/iop/cdvd.cpp     |   1 +
+ runtime/src/iop/io.cpp       |   1 +
+ tests/disc_input.cpp         |  97 +++++++++++++++++++++++++++++++
+ 9 files changed, 264 insertions(+), 2 deletions(-)
+ create mode 100644 runtime/src/disc_ahead.cpp
+ create mode 100644 runtime/src/disc_ahead.hpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 13e6113..963df73 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -138,6 +138,7 @@ else()
+         runtime/src/hw.cpp
+         runtime/src/cop.cpp
+         runtime/src/disc.cpp
++        runtime/src/disc_ahead.cpp
+         runtime/src/disc_swap.cpp
+         runtime/src/cheats.cpp
+         runtime/src/disc_folder.cpp
+diff --git a/host/main.cpp b/host/main.cpp
+index fc4aeb2..04c32d8 100644
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -973,6 +973,9 @@ int main(int argc, char **argv) {
+         ps2::g_options.frame_capture_frames.end());
+ 
+     std::string program_location = program;
++    // A game somebody plays: the disc image is read in the background (PS2_DISC_AHEAD=0: while the game waits). Not when the
++    // run is recorded or a recording is played: it must go the same way twice.
++    if (window && no_record && ps2::g_options.replay_path.empty() && ps2::os::env("PS2_DISC_AHEAD") != "0") ps2::disc::read_ahead(true);
+     if (from_disc) {
+         if (ps2::g_options.disc_path.empty()) return usage();
+         if (!ps2::disc::open(ps2::g_options.disc_path)) {
+diff --git a/runtime/include/ps2/disc.hpp b/runtime/include/ps2/disc.hpp
+index 435e31e..cd7dc40 100644
+--- a/runtime/include/ps2/disc.hpp
++++ b/runtime/include/ps2/disc.hpp
+@@ -22,6 +22,9 @@ using Probe = std::function<bool(std::uint64_t offset, std::size_t size)>;
+ 
+ bool open(const std::string &path);
+ bool open(const std::string &name, std::uint64_t size, Reader reader, Probe probe = {});
++// Images opened by their path from now on are read in the background, ahead of the game (disc_ahead.hpp). Off at first: when a read
++// ends then depends on the disk, so runs that must repeat exactly (tests, recordings) leave it off.
++void read_ahead(bool on);
+ bool is_open();
+ bool read(std::uint32_t sector, std::uint32_t count, void *out);
+ bool ready(std::uint32_t sector, std::uint32_t count);
+diff --git a/runtime/src/disc.cpp b/runtime/src/disc.cpp
+index 2ba8047..17fc3d5 100644
+--- a/runtime/src/disc.cpp
++++ b/runtime/src/disc.cpp
+@@ -2,6 +2,7 @@
+ #include "ps2/disc_bundle.hpp"
+ #include "ps2/hitch.hpp"
+ #include "ps2/os.hpp"
++#include "disc_ahead.hpp"
+ #include "disc_folder.hpp"
+ #include "load_stats.hpp"
+ 
+@@ -11,6 +12,7 @@
+ #include <cstdio>
+ #include <cstring>
+ #include <map>
++#include <memory>
+ #include <set>
+ #include <string_view>
+ 
+@@ -19,6 +21,7 @@ namespace ps2::disc {
+ namespace {
+ 
+ std::FILE *g_file = nullptr;
++bool g_ahead = false;
+ Reader g_reader;
+ Probe g_probe;
+ std::uint64_t g_size = 0;
+@@ -111,6 +114,8 @@ void self_check();
+ 
+ }
+ 
++void read_ahead(bool on) { g_ahead = on; }
++
+ bool open(const std::string &path) {
+     if ((path == kBundleSentinel && open_bundle(path)) || open_folder(path) || open_bundle(path)) {
+         if (g_file) {
+@@ -135,7 +140,7 @@ bool open(const std::string &path) {
+     // leaked nor kept locked.
+     std::FILE *previous = g_file;
+     g_file = file;
+-    const bool opened = open(path, static_cast<std::uint64_t>(end), [file](std::uint64_t offset, void *out, std::size_t bytes) -> std::size_t {
++    const auto from_file = [](std::FILE *file, std::uint64_t offset, void *out, std::size_t bytes) -> std::size_t {
+         // A failed seek reads nothing (read() then says "short read") instead of the sectors at the old position.
+ #if defined(_WIN32)
+         if (_fseeki64(file, static_cast<long long>(offset), SEEK_SET) != 0) return 0;
+@@ -143,7 +148,18 @@ bool open(const std::string &path) {
+         if (fseeko(file, static_cast<off_t>(offset), SEEK_SET) != 0) return 0;
+ #endif
+         return std::fread(out, 1, bytes, file);
+-    });
++    };
++    // The background reader has the file open a second time: what it has not fetched is read here meanwhile.
++    std::shared_ptr<Ahead> ahead;
++    if (g_ahead && end > 0)
++        if (std::FILE *second = os::open(path, "rb")) {
++            const std::shared_ptr<std::FILE> own(second, [](std::FILE *f) { std::fclose(f); });
++            ahead = std::make_shared<Ahead>(static_cast<std::uint64_t>(end), [own, from_file](std::uint64_t offset, void *out, std::size_t bytes) { return from_file(own.get(), offset, out, bytes); });
++        }
++    const bool opened = open(path, static_cast<std::uint64_t>(end), [file, ahead, from_file](std::uint64_t offset, void *out, std::size_t bytes) -> std::size_t {
++        const std::size_t have = ahead ? ahead->take(offset, out, bytes) : 0;
++        return have == bytes ? have : have + from_file(file, offset + have, static_cast<std::uint8_t *>(out) + have, bytes - have);
++    }, ahead ? Probe([ahead](std::uint64_t offset, std::size_t bytes) { return ahead->ready(offset, bytes); }) : Probe{});
+     if (previous) std::fclose(previous);
+     return opened;
+ }
+diff --git a/runtime/src/disc_ahead.cpp b/runtime/src/disc_ahead.cpp
+new file mode 100644
+index 0000000..33ee6c4
+--- /dev/null
++++ b/runtime/src/disc_ahead.cpp
+@@ -0,0 +1,107 @@
++#include "disc_ahead.hpp"
++
++#include <algorithm>
++#include <condition_variable>
++#include <cstring>
++#include <deque>
++#include <mutex>
++#include <thread>
++#include <unordered_map>
++#include <vector>
++
++namespace ps2::disc {
++
++struct Ahead::State {
++    struct Block {
++        std::vector<std::uint8_t> data;  // shorter than kBlock at the end of the image, or after a read error
++        std::uint64_t used = 0;
++    };
++    std::mutex mutex;
++    std::condition_variable wake;
++    std::unordered_map<std::uint64_t, Block> blocks;
++    std::deque<std::uint64_t> wanted, later;  // wanted: the game waits for them; later: what lies behind
++    std::uint64_t size = 0, clock = 0;
++    Source source;
++    bool stop = false;
++    std::thread thread;
++
++    void run() {
++        std::unique_lock lock(mutex);
++        for (;;) {
++            wake.wait(lock, [&] { return stop || !wanted.empty() || !later.empty(); });
++            if (stop) return;
++            std::deque<std::uint64_t> &queue = wanted.empty() ? later : wanted;
++            const std::uint64_t index = queue.front();
++            queue.pop_front();
++            if (blocks.contains(index)) continue;
++            lock.unlock();
++            Block block;
++            block.data.resize(static_cast<std::size_t>(std::min<std::uint64_t>(kBlock, size - index * kBlock)));
++            block.data.resize(std::min(block.data.size(), source(index * kBlock, block.data.data(), block.data.size())));
++            lock.lock();
++            while (blocks.size() >= kBlocks) {
++                const auto oldest = std::min_element(blocks.begin(), blocks.end(), [](const auto &a, const auto &b) { return a.second.used < b.second.used; });
++                blocks.erase(oldest);
++            }
++            block.used = ++clock;
++            blocks.emplace(index, std::move(block));
++        }
++    }
++};
++
++Ahead::Ahead(std::uint64_t size, Source source) : s_(std::make_unique<State>()) {
++    s_->size = size;
++    s_->source = std::move(source);
++    s_->thread = std::thread([state = s_.get()] { state->run(); });
++}
++
++Ahead::~Ahead() {
++    {
++        std::lock_guard lock(s_->mutex);
++        s_->stop = true;
++    }
++    s_->wake.notify_all();
++    s_->thread.join();
++}
++
++bool Ahead::ready(std::uint64_t offset, std::size_t bytes) {
++    if (!bytes || offset >= s_->size) return true;
++    const std::uint64_t last_block = (s_->size - 1) / kBlock, first = offset / kBlock, last = std::min(last_block, (offset + bytes - 1) / kBlock);
++    if (last - first >= kBlocks / 4) return true;  // more than a quarter of what is kept: read() gets it from the file
++    std::lock_guard lock(s_->mutex);
++    std::vector<std::uint64_t> missing;
++    for (std::uint64_t i = first; i <= last; ++i) {
++        if (const auto at = s_->blocks.find(i); at != s_->blocks.end()) at->second.used = ++s_->clock;
++        else missing.push_back(i);
++    }
++    for (const std::uint64_t i : missing)
++        if (std::find(s_->wanted.begin(), s_->wanted.end(), i) == s_->wanted.end()) s_->wanted.push_back(i);
++    for (std::uint64_t i = last + 1; i <= std::min(last_block, last + kAhead); ++i)
++        if (!s_->blocks.contains(i) && std::find(s_->later.begin(), s_->later.end(), i) == s_->later.end()) s_->later.push_back(i);
++    while (s_->later.size() > 4 * kAhead) s_->later.pop_front();  // the game went on elsewhere long ago
++    if (!s_->wanted.empty() || !s_->later.empty()) s_->wake.notify_one();
++    return missing.empty();
++}
++
++std::size_t Ahead::take(std::uint64_t offset, void *out, std::size_t bytes) {
++    std::lock_guard lock(s_->mutex);
++    std::size_t done = 0;
++    while (done < bytes) {
++        const std::uint64_t at = offset + done;
++        const auto found = s_->blocks.find(at / kBlock);
++        const std::size_t from = static_cast<std::size_t>(at % kBlock);
++        if (found == s_->blocks.end()) break;
++        if (from >= found->second.data.size()) {
++            // Not all of the block could be read: the caller reads the rest itself, and the next request has another try at it.
++            if (found->second.data.size() < std::min<std::uint64_t>(kBlock, s_->size - found->first * kBlock)) s_->blocks.erase(found);
++            break;
++        }
++        const std::size_t n = std::min(bytes - done, found->second.data.size() - from);
++        std::memcpy(static_cast<std::uint8_t *>(out) + done, found->second.data.data() + from, n);
++        found->second.used = ++s_->clock;
++        done += n;
++    }
++    return done;
++}
++
++}
+diff --git a/runtime/src/disc_ahead.hpp b/runtime/src/disc_ahead.hpp
+new file mode 100644
+index 0000000..c78da5a
+--- /dev/null
++++ b/runtime/src/disc_ahead.hpp
+@@ -0,0 +1,33 @@
++#pragma once
++#include <cstddef>
++#include <cstdint>
++#include <functional>
++#include <memory>
++
++// Reads a disc image in the background, so that a slow answer of the player's hard disk (half a second and more was measured on one that
++// had other work) does not stop the game. The emulated drive says what it will need when a read begins (ready()), the data is
++// fetched while the emulated disc spins, and a few MB behind it are fetched as well. A read that is not there in time takes longer
++// for the game, as on a console; the picture and the sound go on.
++namespace ps2::disc {
++
++class Ahead {
++public:
++    using Source = std::function<std::size_t(std::uint64_t offset, void *out, std::size_t bytes)>;  // used by the background thread only
++    static constexpr std::size_t kBlock = 256u << 10;
++    static constexpr std::size_t kBlocks = 512;       // kept at most: 128 MB
++    static constexpr std::size_t kAhead = 16;         // blocks fetched behind a request: 4 MB
++
++    Ahead(std::uint64_t size, Source source);
++    ~Ahead();
++
++    // True when all of it is in memory; else it is fetched first of all, and what lies behind it next.
++    bool ready(std::uint64_t offset, std::size_t bytes);
++    // Copies what is there from `offset` on, without waiting; the number of bytes (0: the first one is missing).
++    std::size_t take(std::uint64_t offset, void *out, std::size_t bytes);
++
++private:
++    struct State;
++    std::unique_ptr<State> s_;
++};
++
++}
+diff --git a/runtime/src/iop/cdvd.cpp b/runtime/src/iop/cdvd.cpp
+index 6b9c94f..8a0ea8d 100644
+--- a/runtime/src/iop/cdvd.cpp
++++ b/runtime/src/iop/cdvd.cpp
+@@ -463,6 +463,7 @@ void install_cdvd() {
+         disc::read(g_st.position, sectors, data.data());
+         for (std::size_t i = 0; i < data.size(); ++i) write8(dst + static_cast<std::uint32_t>(i), data[i]);
+         g_st.position += sectors;
++        disc::ready(g_st.position, g_st.buffer_sectors ? g_st.buffer_sectors : 16u);  // what comes next, read in the background
+         c.r[2] = sectors;
+     });
+     def("cdvdman", 58, "sceCdStSeek", [](Cpu &c) {
+diff --git a/runtime/src/iop/io.cpp b/runtime/src/iop/io.cpp
+index 83fcdc7..2e83045 100644
+--- a/runtime/src/iop/io.cpp
++++ b/runtime/src/iop/io.cpp
+@@ -136,6 +136,7 @@ int read(int fd, std::uint8_t *out, std::uint32_t size) {
+         const std::uint32_t last = static_cast<std::uint32_t>((end + disc::kSector - 1) / disc::kSector);
+         std::vector<std::uint8_t> buffer(static_cast<std::size_t>(last - first) * disc::kSector);
+         disc::read(f.sector + first, last - first, buffer.data());
++        if (end < f.size) disc::ready(f.sector + last, last - first);  // what comes next, read in the background
+         std::memcpy(out, buffer.data() + (start - static_cast<std::uint64_t>(first) * disc::kSector), n);
+     }
+     f.position += n;
+diff --git a/tests/disc_input.cpp b/tests/disc_input.cpp
+index bf23efe..e35338d 100644
+--- a/tests/disc_input.cpp
++++ b/tests/disc_input.cpp
+@@ -3,6 +3,10 @@
+ // module loader (iop/kernel.cpp) and the boot ELF loader (system.cpp), each with tiny hand-made images, plus one valid image of
+ // each kind that must still load as before. Build: ninja ps2discinputtest, run build/.../ps2discinputtest (prints
+ // "disc input: 0 failed").
++#include "disc_ahead.hpp"
++#include <atomic>
++#include <chrono>
++#include <thread>
+ #include "eerecomp_gen.hpp"
+ #include "elf.hpp"
+ #include "iop/iop.hpp"
+@@ -746,7 +750,100 @@ int read_pack(const char *pack, const char *out_path) {
+ 
+ }
+ 
++// The background reader: a slow disk never holds the caller, and every byte is the image's.
++void ahead_reads() {
++    using namespace std::chrono;
++    const std::size_t block = disc::Ahead::kBlock;
++    const std::uint64_t size = 700 * block + 1234;
++    const auto byte = [](std::uint64_t at) { return static_cast<std::uint8_t>(at * 31 + (at >> 11) * 7 + (at >> 18)); };
++    std::atomic<int> reads{0};
++    std::atomic<int> wait_ms{60};
++    const auto source = [&](std::uint64_t offset, void *out, std::size_t bytes) -> std::size_t {
++        ++reads;
++        std::this_thread::sleep_for(milliseconds(wait_ms.load()));
++        for (std::size_t i = 0; i < bytes; ++i) static_cast<std::uint8_t *>(out)[i] = byte(offset + i);
++        return bytes;
++    };
++    double longest = 0;
++    disc::Ahead ahead(size, source);
++    const auto ready = [&](std::uint64_t at, std::size_t bytes) {
++        const auto t = steady_clock::now();
++        const bool yes = ahead.ready(at, bytes);
++        longest = std::max(longest, duration<double, std::milli>(steady_clock::now() - t).count());
++        return yes;
++    };
++    const auto right = [&](std::uint64_t at, std::size_t bytes) {
++        std::vector<std::uint8_t> data(bytes);
++        const std::size_t have = ahead.take(at, data.data(), bytes);
++        for (std::size_t i = 0; i < have; ++i)
++            if (data[i] != byte(at + i)) return false;
++        return have == std::min<std::uint64_t>(bytes, size - at);
++    };
++    const auto until = [&](std::uint64_t at, std::size_t bytes) {
++        for (int i = 0; i < 3000; ++i) {
++            if (ready(at, bytes)) return true;
++            std::this_thread::sleep_for(milliseconds(1));
++        }
++        return false;
++    };
++    std::uint8_t one;
++    check(!ready(3 * block - 100, 300) && ahead.take(3 * block - 100, &one, 1) == 0, "ahead: not there at first");
++    check(until(3 * block - 100, 300) && right(3 * block - 100, 300), "ahead: a request over two blocks");
++    check(longest < 30, "ahead: asking never waits for the disk");
++    wait_ms = 0;
++    std::this_thread::sleep_for(milliseconds(200));
++    check(ready(4 * block, 8 * block) && right(4 * block, 8 * block), "ahead: what lies behind a request is there too");
++    check(until(size - 3000, 6000) && right(size - 3000, 3000), "ahead: the end of the image");
++    check(ready(size, 2048) && ready(5, 0) && ahead.take(size, &one, 1) == 0, "ahead: behind the end there is nothing to wait for");
++    check(ready(0, 200 * block), "ahead: a very large read is left to the file");
++    for (std::uint64_t i = 0; i < 690; i += 3) check(until(i * block + 77, 2 * block) && right(i * block + 77, 2 * block), "ahead: more than is kept");
++    const int before = reads;
++    check(!ready(77, 100) && until(77, 100) && right(77, 100) && reads > before, "ahead: the oldest was let go and comes again");
++    const disc::Ahead broken(size, [](std::uint64_t, void *, std::size_t) -> std::size_t { return 0; });
++    disc::Ahead &b = const_cast<disc::Ahead &>(broken);
++    bool answered = false;
++    for (int i = 0; i < 1000 && !answered; ++i) answered = b.ready(0, 100), std::this_thread::sleep_for(milliseconds(1));
++    check(answered && b.take(0, &one, 1) == 0, "ahead: a read error does not make the game wait for ever");
++    std::atomic<bool> bad{true};
++    disc::Ahead mended(size, [&](std::uint64_t offset, void *out, std::size_t bytes) -> std::size_t { return bad ? 0 : source(offset, out, bytes); });
++    for (int i = 0; i < 1000 && !mended.ready(0, 100); ++i) std::this_thread::sleep_for(milliseconds(1));
++    bad = false;
++    check(mended.take(0, &one, 1) == 0, "ahead: nothing comes from a failed read");
++    bool there = false;
++    for (int i = 0; i < 1000 && !there; ++i) {
++        there = mended.ready(0, 100) && mended.take(0, &one, 1) == 1;
++        std::this_thread::sleep_for(milliseconds(1));
++    }
++    check(there && one == byte(0), "ahead: a failed read is tried again");
++
++    // through disc::open, from a file
++    const std::filesystem::path file = std::filesystem::temp_directory_path() / ("ps2_ahead_" + std::to_string(steady_clock::now().time_since_epoch().count()) + ".iso");
++    {
++        std::ofstream out(file, std::ios::binary);
++        std::vector<char> data(5 * block + 2048);
++        for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<char>(byte(i));
++        out.write(data.data(), static_cast<std::streamsize>(data.size()));
++    }
++    disc::read_ahead(true);
++    check(disc::open(file.string()), "ahead: an image opens");
++    std::vector<std::uint8_t> got(300 * 2048);
++    const auto same = [&](std::uint32_t sector) {
++        for (std::size_t i = 0; i < got.size(); ++i)
++            if (got[i] != byte(sector * 2048ull + i)) return false;
++        return true;
++    };
++    check(disc::read(100, 300, got.data()) && same(100), "ahead: read at once, from the file");
++    int polls = 0;
++    while (!disc::ready(200, 300) && ++polls < 2000) std::this_thread::sleep_for(milliseconds(1));
++    check(disc::read(200, 300, got.data()) && same(200), "ahead: read from memory");
++    disc::read_ahead(false);
++    disc::open("none", 0, [](std::uint64_t, void *, std::size_t) -> std::size_t { return 0; });
++    std::error_code error;
++    std::filesystem::remove(file, error);
++}
++
+ int main(int argc, char **argv) {
++    ahead_reads();
+     if (argc == 4 && std::strcmp(argv[1], "--read-pack") == 0) return read_pack(argv[2], argv[3]);
+     disc_tests();
+     disc_folder_tests();

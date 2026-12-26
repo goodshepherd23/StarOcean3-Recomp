@@ -1,3 +1,21 @@
+# v0.2.2
+
+Fixes the stutter in the opening scenes and in play.
+
+- The disc images are read in the background. On a hard disk that had other work, one slow read used to stop picture and sound for up
+  to half a second.
+- Setup now plays from New Game through the hotel to the first battle, instead of only the first minute, so what the game has to
+  translate there is ready before you play. Later areas are still translated the first time you see them, so a short stutter there is
+  possible once.
+- Updating keeps what was already translated. Before, every update threw it away.
+
+**Updating:** run setup again with your two discs. It takes longer than before (about 15 minutes, on a slow PC up to 25). Saves,
+settings and cheat choices are kept.
+
+Measured on Windows 11 x64 (Core i5-12600KF, RTX 4060) at 1920x1080 with double resolution, the images on a hard disk that was kept
+busy, for a new installation: the opening scene ran at 23 to 45 pictures a second before and at 59 to 60 now, the first ten seconds
+of the first battle at 35 before and at 60 now.
+
 # v0.2.1
 
 The Cheats list now looks like the game's own settings screen for a new game: blue page, heading with a line, white hand, light
