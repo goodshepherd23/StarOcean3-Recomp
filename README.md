@@ -13,7 +13,11 @@ This port adds, as patches in `patches/`:
 - **Both discs at once.** When the game asks for the other disc, it is inserted for you.
 - **A large speed-up in 3D scenes**: vector programs that start in a branch's delay slot now stay in compiled code.
 - **More patience when saving a state** while a virus scanner still holds the last one.
-- **Built-in cheats**, written in C++: a fourth title entry, *Cheats*, opens a list. Everything is off until you turn it on.
+- **Built-in cheats**, written in C++: a fourth title entry, *Cheats*, opens a list. Everything is off until you turn it on, except the
+  haulers' steering (below).
+- **Soft press**: a key for the few places where the PS2 felt how hard a button was pressed.
+- **Haulers that obey**: in the Kirlsa Caverns every hauler turns to the side you press. The original's stubborn ones can be switched
+  back on.
 
 ## Play
 
@@ -40,6 +44,19 @@ saves are kept.
 
 The first time you save, the game offers to format the empty memory card: choose **Yes**.
 
+## Soft press
+
+On disc 2 the Dragon Flute plays four tunes, depending on how hard and how long Circle is pressed. Keys and most controllers only know
+pressed or not, which counts as hard. Hold **Z** (*Soft press*) **before** you press Circle for a soft one:
+
+| | Short tap | Held for about a second |
+| --- | --- | --- |
+| Circle | hard, short | hard, long |
+| Z, then Circle | soft, short | soft, long |
+
+To have it on a controller, open **F1**, *Change keys*, and give *Soft press* a button. If your `keys.ini` already uses Z for something
+else, the key stays yours and *Soft press* has none until you choose one.
+
 ## Cheats
 
 Choose **Cheats** on the title, beside Battle Trophies, or press **F1** while playing and open Cheats. Left and right change a
@@ -53,10 +70,16 @@ line, Circle (or Esc) goes back.
 | Max Fol | Your money stays at 99,999,999 |
 | Infinite items | Using an item in the menu or in battle does not use it up |
 | Save anywhere | Card > Save works away from save points |
+| Item drops: always | Beaten enemies leave everything they can leave. A battle gives eight items at most, and nothing goes above 20 |
+| All trophy rewards | What the battle trophies unlock is there while this is on: Fully Active, the Universe and 4D difficulties, all colours, and the full trophy page with Music Mode. Your trophies and save files stay as they are |
+| Hauler obeys you | **On from the start.** Kirlsa Caverns: every hauler takes the side you press |
+| Stubborn haulers | The other way round: haulers may ignore or reverse your turns, as on the PS2. Turning one of the two on turns the other off |
 
 The choices are kept in `data\saves\keys.ini`, not in your save file. What a cheat already gave you (Fol, EXP) stays after you turn
 it off and is saved with the game, so keep a separate save if you want a clean one. Turn **Infinite HP** off for a fight the story
-wants you to lose. There is no place to type CodeBreaker codes.
+wants you to lose. A game started on
+Universe or 4D with *All trophy rewards* stays on that difficulty. The trophy page only opens when your memory card already has a
+trophy collection. There is no place to type CodeBreaker codes.
 
 ## State of the port
 

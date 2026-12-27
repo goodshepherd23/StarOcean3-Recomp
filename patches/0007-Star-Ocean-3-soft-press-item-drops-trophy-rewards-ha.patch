@@ -1,0 +1,1266 @@
+From 4d07d8388868cde23e5d8d9ff7d6acac1ae3975d Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 22:45:48 -0600
+Subject: [PATCH] Star Ocean 3: soft press, item drops, trophy rewards, haulers
+ that obey
+
+A key for a light press of the face buttons (the flute on disc 2 reads the pressure). Cheats: every item drops; what the battle trophies unlock, lifted again for saves and states. The haulers of the Kirlsa Caverns take the side that is pressed; the original way is a line in the cheats list. States are version 14.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ host/keymap.cpp                |  15 +-
+ host/keymap.hpp                |   5 +-
+ host/main.cpp                  |   2 +-
+ host/pad_test.cpp              |  29 +++
+ host/window.cpp                |  22 +-
+ host/window.hpp                |   2 +
+ runtime/include/ps2/system.hpp |   3 +
+ runtime/src/cheats.cpp         | 384 ++++++++++++++++++++++++++++++++-
+ runtime/src/cheats.hpp         |   6 +-
+ runtime/src/quick_keys.inc     |  11 +-
+ runtime/src/system.cpp         |  31 ++-
+ tests/cheats_test.cpp          | 275 +++++++++++++++++++++++
+ tests/keymap_input_mode.cpp    |  19 ++
+ 13 files changed, 779 insertions(+), 25 deletions(-)
+
+diff --git a/host/keymap.cpp b/host/keymap.cpp
+index 8efa6df..2509420 100644
+--- a/host/keymap.cpp
++++ b/host/keymap.cpp
+@@ -47,6 +47,7 @@ constexpr Info kInfo[ActionCount] = {
+     {"select", ""},
+     {"roll", "roll: while it is held, the walk keys push the right stick as well, which is God of War's evade roll"},
+     {"rage", "one key that presses L3 and R3 together (God of War's rage)"},
++    {"soft_press", "soft press: hold it, then press cross, circle, square or triangle, and the game gets a light press (Star Ocean 3's flute)"},
+     {"help", "a key that shows the key card at once (none by default: F1 opens the quick menu, whose Keys entry shows the card)"},
+     {"menu", "another key for the quick menu (none by default: F1 opens it; on a controller: hold Select, then press Start, or press the Guide button)"},
+ };
+@@ -394,6 +395,7 @@ Config defaults() {
+     set(Select, {SDL_SCANCODE_TAB, SDL_SCANCODE_BACKSPACE});
+     set(Roll, {SDL_SCANCODE_LCTRL, kMouseX1});
+     set(Rage, {SDL_SCANCODE_V});
++    set(Soft, {SDL_SCANCODE_Z});
+     set(Help, {});  // H used to be the key card; it was easy to hit by mistake, F1 opens the quick menu now
+     set(Menu, {});
+     const auto set_pad_btn = [&](Action a, SDL_GameControllerButton b) {
+@@ -447,6 +449,7 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+     for (int a = 0; a < ActionCount; ++a) actions[kInfo[a].name] = a;
+     // a few spellings people will try
+     actions["jump"] = Cross, actions["x"] = Cross, actions["pause"] = Start, actions["keycard"] = Help;
++    bool soft_line = false;
+     int number = 0;
+     std::size_t pos = 0;
+     while (pos <= text.size()) {
+@@ -625,6 +628,7 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+             bad("unknown name '" + trim(line.substr(0, eq)) + "', ignored");
+             continue;
+         }
++        if (it->second == Soft) soft_line = true;
+         std::vector<int> inputs;
+         // 'help = H' and 'menu = M' were the keys of earlier versions (H showed the key card and was easy to hit by mistake): files
+         // that still have them from the old default are not honoured; any other key written there is
+@@ -653,6 +657,11 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+         }
+         config.inputs[it->second] = inputs;
+     }
++    // a file from before the soft press: a key that already has another use there does not get this one as well
++    if (!soft_line)
++        for (int a = 0; a < ActionCount; ++a)
++            if (a != Soft)
++                for (int input : config.inputs[a]) std::erase(config.inputs[Soft], input);
+ }
+ 
+ namespace {
+@@ -728,7 +737,8 @@ std::string default_file_text() {
+         "# menu (F1) switches it while the game runs and writes it here. Without this line the game's own setting is used.\n"
+         "# widescreen = on\n"
+         "\n# Star Ocean 3's built-in cheats; the title's Cheats list and the quick menu (F1, Cheats) write them here. off, or some of these\n"
+-        "# with commas: hp, mp, fury, enemy_hp, exp x2 (to x32), fol x2 (to x32), max_fol, items, save.\n"
++        "# with commas: hp, mp, fury, enemy_hp, exp x2 (to x32), fol x2 (to x32), max_fol, items, save, drops, trophies, stubborn_haulers\n"
++        "# (without the last one the haulers of the Kirlsa Caverns go where you steer).\n"
+         "# cheats = off\n"
+         "\n# The sound; the quick menu (F1, Sound) changes these while the game runs and writes them here. volume: 0 to 100 percent, 100 is\n"
+         "# the game's own loudness. mute_in_background: silent while another window is in front. sound_device: default, or a device's\n"
+@@ -765,6 +775,7 @@ std::string card_text(const Config &c) {
+     line("L2 (magic)", list(c, L2));
+     line("R2 (sub-weapon)", list(c, R2));
+     line("Rage (L3 and R3 together)", list(c, Rage));
++    line("Soft press (hold, then press a button)", list(c, Soft));
+     line("Start (pause, press start)", list(c, Start));
+     line("Select", list(c, Select));
+     line("D-pad (menus)", list(c, DpadUp) + ", " + list(c, DpadDown) + ", " + list(c, DpadLeft) + ", " + list(c, DpadRight));
+@@ -783,7 +794,7 @@ const char *action_label(int action) {
+     static const char *const labels[kChangeableCount] = {
+         "D-pad Up", "D-pad Down", "D-pad Left", "D-pad Right", "Left stick Up", "Left stick Down", "Left stick Left", "Left stick Right",
+         "Right stick Up", "Right stick Down", "Right stick Left", "Right stick Right", "Cross", "Circle", "Square", "Triangle",
+-        "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select", "Roll", "Rage (L3 + R3)"};
++        "L1", "R1", "L2", "R2", "L3", "R3", "Start", "Select", "Roll", "Rage (L3 + R3)", "Soft press (hold)"};
+     return action >= 0 && action < kChangeableCount ? labels[action] : action_name(action);
+ }
+ 
+diff --git a/host/keymap.hpp b/host/keymap.hpp
+index 782cad3..ae0f5ed 100644
+--- a/host/keymap.hpp
++++ b/host/keymap.hpp
+@@ -19,6 +19,7 @@ enum Action {
+     Start, Select,
+     Roll,  // while held, the direction keys of the left stick push the right stick as well (God of War's evade roll)
+     Rage,  // L3 and R3 pressed together, which one key can do and two keys can hardly
++    Soft,  // while held, Triangle, Circle, Cross and Square count as pressed lightly (the PS2's buttons are pressure sensitive)
+     Help,  // a key for the key card (none by default; the quick menu's Keys entry shows it)
+     Menu,  // another key for the quick menu (none by default; F1 always opens it), host/quickmenu.cpp
+     ActionCount
+@@ -123,9 +124,9 @@ void restore_default_pad_inputs(Config &config, std::vector<int> &changed);
+ 
+ const char *action_name(int action);  // the word used in keys.ini
+ 
+-// The quick menu's "Change keys" page (docs/keys.md): one line for every button of the controller and for roll and rage, in the order of
++// The quick menu's "Change keys" page (docs/keys.md): one line for every button of the controller and for roll, rage and soft press, in the order of
+ // keys.ini (the actions 0 to kChangeableCount - 1; help and menu are left to the file).
+-constexpr int kChangeableCount = Rage + 1;
++constexpr int kChangeableCount = Soft + 1;
+ const char *action_label(int action);                      // "Square", "Left stick Up", "Rage (L3 + R3)"
+ std::string keys_text(const Config &config, int action);   // "Left Mouse", "Space, Enter, Keypad Enter", "none"
+ // keys.ini text with the line of `action` set to the keys in `config` (other lines, comments included, untouched; the line is added at the end when missing)
+diff --git a/host/main.cpp b/host/main.cpp
+index 04c32d8..8208a03 100644
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -127,7 +127,7 @@ int usage() {
+                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
+                  "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--widescreen-patches file] [--patches file]\n"
+                  "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--game-dir dir]\n"
+-                 "              [--cheats hp,mp,fury,enemy_hp,exp x4,fol x4,max_fol,items,save]\n");
++                 "              [--cheats hp,mp,fury,enemy_hp,exp x4,fol x4,max_fol,items,save,drops,trophies,stubborn_haulers]\n");
+     return 2;
+ }
+ 
+diff --git a/host/pad_test.cpp b/host/pad_test.cpp
+index 8849991..b5ad7cc 100644
+--- a/host/pad_test.cpp
++++ b/host/pad_test.cpp
+@@ -256,6 +256,35 @@ int main() {
+         check(buttons(poll_state(0)) == 0, "%s released", name);
+     }
+ 
++    std::printf("soft press\n");
++    {
++        keymap::Config keys = keymap::defaults();
++        keys.pad_inputs[keymap::L3] = {};
++        keys.pad_inputs[keymap::Soft] = {keymap::PadBindKind::Button, SDL_CONTROLLER_BUTTON_LEFTSTICK};
++        use_keys_for_test(keys);
++        const auto circle = [&](int want, const char *what) {
++            const auto a = poll_state(0);
++            check(buttons(a) == (want ? 1u << 13 : 0u) && a[14] == want, "%s: buttons %04X, circle's pressure %d", what, buttons(a), a[14]);
++        };
++        button(0, SDL_CONTROLLER_BUTTON_LEFTSTICK, true);
++        circle(0, "the soft button alone does nothing");
++        button(0, SDL_CONTROLLER_BUTTON_B, true);
++        circle(ps2::kSoftPress, "held with circle");
++        button(0, SDL_CONTROLLER_BUTTON_LEFTSTICK, false);
++        circle(ps2::kSoftPress, "it stays light when the soft button is let go first");
++        button(0, SDL_CONTROLLER_BUTTON_B, false);
++        circle(0, "let go");
++        button(0, SDL_CONTROLLER_BUTTON_B, true);
++        circle(0xFF, "the next press is a full one");
++        button(0, SDL_CONTROLLER_BUTTON_B, false);
++        trigger(0, SDL_CONTROLLER_AXIS_TRIGGERRIGHT, 32767);
++        button(0, SDL_CONTROLLER_BUTTON_LEFTSTICK, true);
++        check(poll_state(0)[20] >= 0xFD, "R2 is not made light");
++        button(0, SDL_CONTROLLER_BUTTON_LEFTSTICK, false);
++        trigger(0, SDL_CONTROLLER_AXIS_TRIGGERRIGHT, 0);
++        use_keys_for_test(keymap::defaults());
++    }
++
+     std::printf("sticks\n");
+     struct StickCase {
+         SDL_GameControllerAxis sdl;
+diff --git a/host/window.cpp b/host/window.cpp
+index dd9f094..4927fe3 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -904,7 +904,7 @@ void mouse_stick_value(std::uint8_t &x, std::uint8_t &y) {
+ }
+ 
+ // the keyboard and the mouse as the first controller
+-void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, std::uint8_t &rx, std::uint8_t &ry) {
++void read_keyboard(std::uint16_t &pressed, bool &soft, std::uint8_t &lx, std::uint8_t &ly, std::uint8_t &rx, std::uint8_t &ry) {
+     static const std::uint16_t kDpad[] = {kUp, kDown, kLeft, kRight};
+     const Uint8 *keys = SDL_GetKeyboardState(nullptr);
+     // mouse buttons only count while the window is the one in front (a click on another window is not for the game)
+@@ -941,6 +941,7 @@ void read_keyboard(std::uint16_t &pressed, std::uint8_t &lx, std::uint8_t &ly, s
+     for (const auto &b : kButtons)
+         if (any(b.action)) pressed |= b.mask;
+     if (any(keymap::Rage)) pressed |= kL3 | kR3;
++    if (any(keymap::Soft)) soft = true;
+     // two opposite keys together cancel each other
+     const int ldx = (any(keymap::LeftRight) ? 1 : 0) - (any(keymap::LeftLeft) ? 1 : 0);
+     const int ldy = (any(keymap::LeftDown) ? 1 : 0) - (any(keymap::LeftUp) ? 1 : 0);
+@@ -1000,11 +1001,12 @@ void poll_port(int port) {
+         ps2::set_pad_connected(port, plugged[port]);
+     }
+     std::uint16_t pressed = 0;
++    bool soft = false;
+     std::uint8_t l2 = 0xFF, r2 = 0xFF;
+     std::uint8_t lx = 0x80, ly = 0x80, rx = 0x80, ry = 0x80;
+     const bool use_kb = (port == 0 && g_keys.input_mode == keymap::InputMode::KeyboardMouse);
+     const bool use_pad = pad != nullptr;
+-    if (use_kb) read_keyboard(pressed, lx, ly, rx, ry);
++    if (use_kb) read_keyboard(pressed, soft, lx, ly, rx, ry);
+     if (use_pad) {
+         static const struct {
+             int action;
+@@ -1018,6 +1020,7 @@ void poll_port(int port) {
+         for (const auto &b : kDynamicPadButtons)
+             if (pad_bind_pressed(pad, g_keys.pad_inputs[b.action])) pressed |= b.mask;
+         if (pad_bind_pressed(pad, g_keys.pad_inputs[keymap::Rage])) pressed |= kL3 | kR3;
++        if (pad_bind_pressed(pad, g_keys.pad_inputs[keymap::Soft])) soft = true;
+         // Select, then Start opens the quick menu, and the game must get neither. So the game gets this Select late: once it has been
+         // held for 300 ms without Start, or as a short press when it is let go without Start. (Start first and then Select would
+         // already have reached the game: the way is Select first.) A Select of the keyboard (Tab) is not held back.
+@@ -1060,23 +1063,30 @@ void poll_port(int port) {
+     } else {
+         rumble(port);  // while the game waits its rumble is not sent again, so it stops after 200 ms
+     }
++    // A light press stays light until the button is let go, also when the soft key is let go first.
++    static bool light[4] = {};
++    light[port] = (pressed & (kTriangle | kCircle | kCross | kSquare)) && (light[port] || soft);
++    static bool last_light[4] = {};
+     static std::uint64_t last[4] = {~0ull, ~0ull, ~0ull, ~0ull};
+     const std::uint64_t state = pressed | (static_cast<std::uint64_t>(rx) << 16) | (static_cast<std::uint64_t>(ry) << 24) | (static_cast<std::uint64_t>(lx) << 32) |
+                                 (static_cast<std::uint64_t>(ly) << 40) | (static_cast<std::uint64_t>(l2) << 48) | (static_cast<std::uint64_t>(r2) << 56);
+-    if (state == last[port]) return;
++    if (state == last[port] && light[port] == last_light[port]) return;
+     last[port] = state;
++    last_light[port] = light[port];
+     if (g_pad_log) {
+         static const char *const kNames[16] = {"select", "l3", "r3", "start", "up", "right", "down", "left",
+                                                "l2", "r2", "l1", "r1", "triangle", "circle", "cross", "square"};
+         std::string names;
+         for (int i = 0; i < 16; ++i)
+             if (pressed & (1u << i)) names += std::string(" ") + kNames[i];
+-        std::fprintf(stderr, "[pad] frame %llu port %d buttons %04X%s, left stick %u %u, right stick %u %u, l2 %u r2 %u\n",
++        std::fprintf(stderr, "[pad] frame %llu port %d buttons %04X%s, left stick %u %u, right stick %u %u, l2 %u r2 %u%s\n",
+                      static_cast<unsigned long long>(ps2::frames_run()), port + 1, pressed, names.empty() ? " none" : names.c_str(), lx, ly, rx, ry,
+-                     pressed & kL2 ? l2 : 0, pressed & kR2 ? r2 : 0);
++                     pressed & kL2 ? l2 : 0, pressed & kR2 ? r2 : 0, light[port] ? ", soft" : "");
+     }
+     ps2::set_pad_pressure(8, l2, port);
+     ps2::set_pad_pressure(9, r2, port);
++    // before the button itself, and not when it is let go: the emulation may look in between, and one refresh at full pressure counts as a hard press
++    if (pressed & (kTriangle | kCircle | kCross | kSquare)) ps2::set_pad_face_pressure(light[port] ? ps2::kSoftPress : 0xFF, port);
+     ps2::set_pad_buttons(pressed, port);
+     ps2::set_pad_axis(0, rx, port);
+     ps2::set_pad_axis(1, ry, port);
+@@ -2595,6 +2605,8 @@ void finish_audio() {
+ 
+ }
+ 
++void use_keys_for_test(const keymap::Config &config) { g_keys = config; }
++
+ void poll_input() { poll(); }
+ 
+ // Between open_window and run_window the runner loads what earlier runs compiled (the live vector programs and translated code windows,
+diff --git a/host/window.hpp b/host/window.hpp
+index cca399e..3b00b21 100644
+--- a/host/window.hpp
++++ b/host/window.hpp
+@@ -10,3 +10,5 @@ void while_window_answers(const std::function<void()> &work);
+ // reads SDL's events, the keyboard and the game controllers into the console's two controller ports (once a frame in a window
+ // run); host/pad_test.cpp calls it without a window
+ void poll_input();
++namespace keymap { struct Config; }
++void use_keys_for_test(const keymap::Config &config);  // instead of keys.ini, for host/pad_test.cpp
+diff --git a/runtime/include/ps2/system.hpp b/runtime/include/ps2/system.hpp
+index f20b21a..e109b32 100644
+--- a/runtime/include/ps2/system.hpp
++++ b/runtime/include/ps2/system.hpp
+@@ -22,6 +22,7 @@ struct Press {
+     std::uint16_t buttons;
+     std::uint8_t stick = 0;
+     std::uint8_t pad = 0;  // 0-3: the host pad the press is for (--press p2:...); pad 0 without the prefix
++    bool soft = false;     // "soft" among the buttons: the face buttons are pressed lightly
+ };
+ 
+ struct Patch {
+@@ -206,6 +207,8 @@ int pad_count();
+ void set_pad_buttons(std::uint16_t pressed, int pad = 0);
+ void set_pad_axis(int axis, std::uint8_t value, int pad = 0);
+ void set_pad_pressure(int button, std::uint8_t value, int pad = 0);
++constexpr std::uint8_t kSoftPress = 0x50;  // a light press, of 255
++void set_pad_face_pressure(std::uint8_t value, int pad = 0);  // how hard Triangle, Circle, Cross and Square are pressed when they are
+ void set_pad_connected(int pad, bool connected);
+ std::uint16_t pad_rumble(int pad = 0);
+ // The pad state set above goes on to the controller ports at a frame boundary; a test with no frames calls this to take it over now.
+diff --git a/runtime/src/cheats.cpp b/runtime/src/cheats.cpp
+index be69dde..985983f 100644
+--- a/runtime/src/cheats.cpp
++++ b/runtime/src/cheats.cpp
+@@ -39,6 +39,10 @@ constexpr Info kInfo[kCount] = {
+     {"max_fol", "Max Fol", "99,999,999 Fol. The money stays in your save.", 2},
+     {"items", "Infinite items", "Using an item does not use it up. Selling still does.", 2},
+     {"save", "Save anywhere", "Opens Save in the menu. Keep a second save as well.", 2},
++    {"drops", "Item drops: always", "Every beaten enemy that carries an item drops it.", 2},
++    {"trophies", "All trophy rewards", "What the trophies unlock, while on. Saves keep your own.", 2},
++    {"hauler_obeys", "Hauler obeys you", "Kirlsa Caverns: every hauler takes the side you press.", 2},
++    {"stubborn_haulers", "Stubborn haulers", "Kirlsa Caverns: haulers may ignore or reverse your turns, as on the PS2.", 2},
+ };
+ 
+ std::atomic<int> g_value[kCount];
+@@ -200,6 +204,68 @@ void save_anywhere() {
+     if (manager && ld32(manager) == 0x0015B020u) st8(manager + 0x88, 1);
+ }
+ 
++// --- the haulers of the Kirlsa Caverns ---
++
++// Only the steady one of the five goes where it is told: the ill-natured one takes the other side, the carefree one knows only the right,
++// the whimsical one draws lots, and the aggressive one has its own will at two junctions. All that happens when the cart leaves the zone
++// before a junction, in the update that looks the track up in the module's table by segment and direction. While the order is known, all
++// rows of the segment ahead therefore get the tracks of the side the steady one would take; the way each one runs, tires and breaks
++// through walls stays its own. The arrow on the screen shows what was pressed in any case. The table is loaded anew with the map.
++void steer_hauler() {
++    if (module() != kField || ld32(0x0032B800) != 0x336F574Du || ld32(0x0032B804) != 0x1Du || ld32(0x0032B808) != 0x0032B800u ||
++        ld32(0x0032B820) != 0x6F435053u || ld32(0x0032B824) != 0x7269736Cu || ld32(0x0032B828) != 0x76614365u || ld32(0x0032D5C0) != 0x38630003u)
++        return;
++    constexpr std::uint32_t kTable = 0x00332200;  // ends with segment -1
++    constexpr std::int16_t kRows[][5] = {         // segment, direction (1 right, 2 left, 4 straight into the wall), three tracks
++        {3, 1, 4, -1, -1},    {3, 2, 19, -1, -1},   {7, 1, 8, -1, -1},    {7, 2, 10, -1, -1},   {6, 1, 7, -1, -1},    {6, 2, 14, 82, -1},   {10, 1, 22, 35, -1},
++        {10, 2, 11, 83, -1},  {14, 1, 16, 13, 35},  {14, 2, 17, 84, -1},  {15, 1, 16, 13, 35},  {15, 2, 17, 84, -1},  {24, 1, 27, 6, -1},   {24, 2, 26, -1, -1},
++        {24, 4, 81, -1, -1},  {19, 1, 20, -1, -1},  {19, 2, 28, -1, -1},  {21, 1, 80, -1, -1},  {21, 2, 23, -1, -1},  {23, 1, 30, -1, -1},  {23, 2, 24, -1, -1}};
++    constexpr std::uint32_t kJunctions = std::size(kRows);
++    const std::uint32_t ref = pointer(ld32(0x001B6430), 4), context = ref ? pointer(ld32(ref), 0xE0) : 0;
++    const std::uint32_t loader = context ? pointer(ld32(context + 8), 0xBC) : 0, values = resident(4, 0x590);
++    if (!loader || ld32(loader + 0xB8) != 0x216u || !values) return;
++    const auto word = [](std::uint32_t row, std::uint32_t i) { return static_cast<std::int16_t>(ld16(kTable + 10 * row + 2 * i)); };
++    if (word(kJunctions, 0) != -1) return;
++    for (std::uint32_t i = 0; i < kJunctions; ++i) {  // the game's own table, or one with tracks exchanged within a segment
++        bool known = false;
++        for (const auto &r : kRows) known = known || (r[0] == kRows[i][0] && word(i, 2) == r[2] && word(i, 3) == r[3] && word(i, 4) == r[4]);
++        if (!known || word(i, 0) != kRows[i][0] || word(i, 1) != kRows[i][1]) return;
++    }
++    const int kind = static_cast<int>(ld32(values + 0x314)), segment = static_cast<int>(ld32(values + 0x318));
++    const std::int16_t *ordered = nullptr;
++    if (!g_now[stubborn_haulers] && kind >= 1 && kind <= 4) {
++        const std::uint32_t objects = pointer(ld32(context + 0x4C), 0x24), end = objects ? objects + 0x14 : 0;
++        std::uint32_t h = 0, n = end ? pointer(ld32(end + 8), 0x50) : 0;
++        for (int i = 0; i < 64 && n && n != end; ++i, n = pointer(ld32(n + 8), 0x50))
++            if (ld32(n) == 0x0017EF20u) {
++                h = n;
++                break;
++            }
++        if (h) {
++            float pace;  // in units of 15 km/h
++            const std::uint32_t raw = ld32(h + 0x28);
++            std::memcpy(&pace, &raw, 4);
++            const int pressed = ld8(h + 0x4E) & 15, own = ld8(h + 0x4D) >> 4;  // own: where the track leads without an order
++            const int side = pressed && (kind == 4 || pace * 15.0f < 25.0f) ? pressed : own;  // too fast: the order does not count
++            for (const auto &r : kRows)
++                if (r[0] == segment && r[1] == side) ordered = r;
++            // The walls at 21 (right) and 24 (straight) throw the cart back onto the open track. For the aggressive one the game has no such
++            // scene, as it never got there: it would stand at the end of the track for good. It takes the open track at once.
++            if (kind == 4 && ordered && ordered[2] >= 0x50)
++                for (const auto &r : kRows)
++                    if (r[0] == segment && r[2] < 0x50) {
++                        ordered = r;
++                        break;
++                    }
++        }
++    }
++    for (std::uint32_t i = 0; i < kJunctions; ++i)
++        for (std::uint32_t k = 2; k < 5; ++k) {
++            const std::int16_t want = (ordered && ordered[0] == kRows[i][0] ? ordered : kRows[i])[k];
++            if (word(i, k) != want) st16(kTable + 10 * i + 2 * k, static_cast<std::uint16_t>(want));
++        }
++}
++
+ // --- battle ---
+ 
+ constexpr std::uint32_t kKey = 0x7DE3F7E3u, kRecord = 0xC4;
+@@ -298,6 +364,284 @@ bool fight(Fight &f, bool lift_shield) {
+     return true;
+ }
+ 
++// --- drops ---
++
++// They are rolled when the RESULTS start (0x252870, the battle's state is 7 by then). A chance of 255 is not rolled at all. The game's list
++// has 8 places, and it adds the items knocked out during the fight without a look at that limit: never more than 8 in all.
++void force_drops() {
++    if (module() != kBattle || ld32(0x001B6404) != 0x003E6400u) return;
++    if (ld32(0x00252AE4) != 0x284200FFu || ld32(0x00252BA8) != 0xA0640F00u || ld32(0x00252D4C) != 0x0C0432A8u || ld32(0x001FA0A4) != 0x90430F00u ||
++        ld32(0x001FA0AC) != 0x3042003Du || ld32(0x001FA0C4) != 0x3C034CC4u || ld32(0x001FA0CC) != 0x34635916u || ld32(0x001FA0D4) != 0x8C420EF8u)
++        return;
++    constexpr std::uint32_t kItems = 0x2EE;
++    const std::uint32_t b = pointer(ld32(0x001B6468), 0x100), q = b ? pointer(ld32(b + 0x68), 0x100) : 0;
++    if (!q || (ld8(q + 1) != 5 && ld8(q + 1) != 6)) return;  // won, and nothing handed out yet
++    const std::uint32_t owner = pointer(ld32(b + 0x18), 0x74), list = owner ? pointer(ld32(owner + 0x70), 0xA4) : 0;
++    const std::uint32_t catalog = pointer(ld32(0x001B64F0), kItems * 32), game = pointer(ld32(0x001B64F8), 0xEA60 + kItems * 12);
++    int sure = ld8(b + 0x32);  // knocked out during the fight
++    if (!list || !catalog || !game || sure > 6) return;
++
++    struct Enemy {
++        std::uint32_t at;
++        std::uint8_t mask;
++        int n, slot[2];
++    } enemies[11];
++    int count = 0;
++    for (std::uint32_t i = 0; i < 11; ++i) {
++        const std::uint32_t a = pointer(ld32(list + 0x78 + 4 * i), 0xF20), r = a ? pointer(ld32(a + 0xB84), kRecord) : 0, table = a ? pointer(ld32(a), 0xA4) : 0;
++        if (!r || !table || ld16(r + 2) != 1 || !down(r) || ld32(table + 0x90) != 0x001FA0C0u || ld32(table + 0x94) != 0x001FA0A0u) continue;
++        Enemy e{a, static_cast<std::uint8_t>(ld8(a + 0xF10) & 0x3Du), 0, {}};
++        for (int k = 0; k < 2; ++k) {
++            const std::uint32_t item = ld32(a + 0xEF8 + 4 * k) ^ ld32(a + 0xF04) ^ 0x4CC45916u;
++            const int chance = ld8(a + 0xF00 + k) ^ e.mask;
++            if (item < 1 || item > kItems || !chance || (ld8(catalog + 32 * (item - 1) + 0xB) & 0x80u)) continue;  // none, or one the game refuses
++            const std::uint32_t kind = game + 0xEA60 + 12 * (item - 1);
++            if (ld8(kind + 8) + ld8(kind + 9) >= 20) continue;  // the party has 20: no more go in
++            e.slot[e.n++] = k;
++            if (chance == 255) ++sure;
++        }
++        if (e.n) enemies[count++] = e;
++    }
++    const auto chance = [](const Enemy &e, int s) { return ld8(e.at + 0xF00 + e.slot[s]) ^ e.mask; };
++    const auto force = [&](const Enemy &e, int s) {
++        if (sure >= 8 || chance(e, s) == 255) return;
++        st8(e.at + 0xF00 + e.slot[s], static_cast<std::uint8_t>(255 ^ e.mask));
++        ++sure;
++    };
++    for (int i = 0; i < count; ++i)  // one for every enemy first
++        if (chance(enemies[i], 0) != 255 && (enemies[i].n < 2 || chance(enemies[i], 1) != 255)) force(enemies[i], 0);
++    for (int i = 0; i < count; ++i)  // then the second ones
++        for (int s = 0; s < enemies[i].n; ++s) force(enemies[i], s);
++}
++
++// --- what the battle trophies unlock ---
++
++// Four bytes of the settings record, part of every save: Fully Active, two difficulties, the colours. They are only covered while the
++// switch is on: the game sees its own values again whenever the card screen is open (saving, and Continue, which keeps the higher colour
++// level of the two) and when a state is saved, so a save never holds what was not earned. The trophies themselves are left alone in the
++// game: with their bits set the battle would award none any more.
++constexpr std::uint8_t kAll[4] = {1, 1, 1, 3};
++constexpr std::uint32_t kUnlocks = 0x1A0;
++
++struct Unlocks {
++    bool known = false, covered = false;
++    std::uint32_t base = 0;
++    std::uint8_t own[4] = {};
++    std::uint8_t earned[4] = {};     // what the trophies seen on the title's page are worth, until it is noted in `own`
++    bool active = false;             // Fully Active was chosen with the cover on, and was taken back with it
++    std::uint8_t options[0x7E] = {}; // the settings at that moment
++};
++Unlocks g_unlocks;
++bool g_active_in_state = false;      // the state just loaded was saved with Fully Active chosen that way
++
++std::uint32_t settings_sum(std::uint32_t key, std::uint32_t at, std::uint32_t n) {
++    std::uint32_t x = key;
++    for (std::uint32_t i = 0; i < n; ++i) x = (static_cast<std::uint32_t>(ld8(at + i)) << 8) + x * 0x19660Du + 0x3C6EF35Fu;
++    return x & 0xFFFFu;
++}
++bool unlocks_whole(std::uint32_t s) {
++    return settings_sum(ld16(s + 0x1A6), s + kUnlocks, 4) == ld16(s + 0x1A4) && ld8(s + 0x1A0) <= 1 && ld8(s + 0x1A1) <= 1 && ld8(s + 0x1A2) <= 1 && ld8(s + 0x1A3) <= 3;
++}
++void put_unlocks(std::uint32_t s, const std::uint8_t (&v)[4]) {
++    for (std::uint32_t i = 0; i < 4; ++i) st8(s + kUnlocks + i, v[i]);
++    st16(s + 0x1A4, static_cast<std::uint16_t>(settings_sum(ld16(s + 0x1A6), s + kUnlocks, 4)));
++}
++// The On/Off of Fully Active is a setting of its own, which the battle reads without asking whether it was unlocked.
++bool put_active(std::uint32_t s, std::uint8_t from, std::uint8_t to) {
++    if (ld8(s + 0x27) != from || settings_sum(ld16(s + 0xA6), s + 0x26, 0x7E) != ld16(s + 0xA4)) return false;
++    st8(s + 0x27, to);
++    st16(s + 0xA4, static_cast<std::uint16_t>(settings_sum(ld16(s + 0xA6), s + 0x26, 0x7E)));
++    return true;
++}
++// Saving writes the play time (0x2C) and a new seal into these settings; anything else that changed comes from another save.
++bool same_options(std::uint32_t s) {
++    for (std::uint32_t i = 0; i < 0x7E; ++i)
++        if ((i < 6 || i > 9) && ld8(s + 0x26 + i) != g_unlocks.options[i]) return false;
++    return true;
++}
++void cover_unlocks(std::uint32_t s) {
++    Unlocks &u = g_unlocks;
++    put_unlocks(s, kAll);
++    if (u.active && same_options(s)) put_active(s, 0, 1);  // nothing was loaded meanwhile
++    u.active = false;
++    u.covered = true;
++}
++void uncover_unlocks(std::uint32_t s) {
++    Unlocks &u = g_unlocks;
++    put_unlocks(s, u.own);
++    u.active = !u.own[0] && put_active(s, 1, 0);
++    for (std::uint32_t i = 0; i < 0x7E; ++i) u.options[i] = ld8(s + 0x26 + i);
++    u.covered = false;
++}
++
++void active_from_state() {  // the choice goes on where the state was saved, in a battle too
++    if (!g_active_in_state) return;
++    g_active_in_state = false;
++    const std::uint32_t s = g_now[trophies] ? resident(1, 0x1C8) : 0;
++    if (!s || !unlocks_whole(s) || !put_active(s, 0, 1)) return;
++    Unlocks &u = g_unlocks;
++    u = {};
++    u.base = s;
++    for (std::uint32_t i = 0; i < 4; ++i) u.own[i] = ld8(s + kUnlocks + i);
++    put_unlocks(s, kAll);
++    u.known = u.covered = true;
++}
++
++void trophy_rewards() {
++    active_from_state();
++    Unlocks &u = g_unlocks;
++    const int m = module();
++    if ((!g_now[trophies] && !u.covered) || (m != kField && m != kBoot)) return;  // what is switched off in a battle waits for its end
++    const std::uint32_t s = resident(1, 0x1C8);
++    if (!s) return;
++    if (s != u.base) u = {}, u.base = s;
++    if (!unlocks_whole(s)) return;  // the game may be about to seal it
++    std::uint8_t now[4];
++    for (std::uint32_t i = 0; i < 4; ++i) now[i] = ld8(s + kUnlocks + i);
++    const bool all = std::equal(now, now + 4, kAll);
++    if (!u.covered || !u.known) std::copy_n(now, 4, u.own);
++    else if (!all) {  // the game wrote it: the title's trophies page one byte at a time, New Game all of it
++        for (int i = 0; i < 4; ++i)
++            if (m == kField || now[i] != kAll[i]) u.own[i] = now[i];
++        u.covered = false;
++    }
++    u.known = true;
++    for (int i = 0; i < 4; ++i) u.own[i] = std::max(u.own[i], u.earned[i]), u.earned[i] = 0;
++    bool card = false;
++    if (m == kField) {
++        const std::uint32_t runtime = pointer(ld32(0x001B643C), 0x14), manager = runtime ? pointer(ld32(runtime + 0x10), 0x8C) : 0;
++        card = manager && ld32(manager) == 0x0015B020u && ld8(manager + 0x18) == 7;
++    }
++    const bool want = g_now[trophies] && !card;
++    if (want && !all) cover_unlocks(s);
++    else if (!want && u.covered) uncover_unlocks(s);
++    if (!g_now[trophies]) u.active = false;
++}
++
++// --- the title's Battle Trophies page ---
++
++// It has just read the player's collection from the card into memory. The missing trophies are filled in there, with an empty picture and
++// an invented date, and the bits are taken back when the page is left. The card's file is never written.
++struct Page {
++    bool filled = false, done = false;  // done: this reading of the card was looked at
++    std::uint32_t flags = 0, bits = 0, key = 0, seed = 0, sum = 0;
++    std::uint8_t own[38] = {};
++};
++Page g_page;
++constexpr std::uint32_t kTrophies = 300, kPicture = 0xF10, kWords = kPicture / 4;
++
++std::uint32_t collection_sum(std::uint32_t f, std::uint32_t bits) {
++    std::uint32_t s = ld32(f + 0x18), c = 0;
++    for (std::uint32_t i = 0; i < kTrophies; ++i) {
++        const std::uint32_t q = ((ld8(bits + i / 8) >> (i % 8)) & 1u) ^ (s & 1u);
++        s = s * 0x19660Du + 0x3C6EF35Fu;
++        c += q * s;
++        s = s * s + 0xD45666F2u;
++    }
++    return c + (ld32(f + 0x14) ^ s);
++}
++void crypt_step(std::uint32_t &k, std::uint32_t i) { k = (i & 1u ? k << 2 : k >> 2) + 0x12D953F6u; }
++bool picture_whole(std::uint32_t at) {
++    std::uint32_t k = 0x437312F8u, c = 0x13129FDEu;
++    const std::uint32_t want = ld32(at) ^ k;
++    crypt_step(k, 0);
++    for (std::uint32_t i = 1; i < kWords; ++i) {
++        c = (c << 1) + ((ld32(at + 4 * i) ^ k) ^ 0xFEFCFEFDu);
++        crypt_step(k, i);
++    }
++    return c == want;
++}
++void put_picture(std::uint32_t at, std::uint32_t mark) {
++    std::uint32_t w[kWords] = {0, 0x12000000u, 0x03022700u, mark};  // 12:00:00 on 27 February 2003
++    std::uint32_t c = 0x13129FDEu, k = 0x437312F8u;
++    for (std::uint32_t i = 1; i < kWords; ++i) c = (c << 1) + (w[i] ^ 0xFEFCFEFDu);
++    w[0] = c;
++    for (std::uint32_t i = 0; i < kWords; ++i) {
++        st32(at + 4 * i, w[i] ^ k);
++        crypt_step(k, i);
++    }
++}
++bool keys_whole() {  // the table of the trophies' marks, by its CRC32
++    std::uint32_t c = 0xFFFFFFFFu;
++    for (std::uint32_t i = 0; i < 4 * kTrophies; ++i) {
++        c ^= ld8(0x00205290 + i);
++        for (int b = 0; b < 8; ++b) c = c >> 1 ^ (c & 1u ? 0xEDB88320u : 0u);
++    }
++    return ~c == 0x996BF87Au;
++}
++
++void empty_page() {  // the player's own bits again, if they are still the ones that were filled up
++    Page &p = g_page;
++    if (!p.filled) return;
++    p.filled = false;
++    const std::uint32_t s = resident(1, 0x1C8);
++    if (!s || s + 0x1A8 != p.flags || ld32(p.flags) != kTrophies || pointer(ld32(p.flags + 8), 40) != p.bits || ld32(p.flags + 0x14) != p.key || ld32(p.flags + 0x18) != p.seed) return;
++    for (std::uint32_t i = 0; i < kTrophies; ++i)
++        if (!(ld8(p.bits + i / 8) >> (i % 8) & 1u)) return;
++    for (std::uint32_t i = 0; i < 38; ++i) st8(p.bits + i, p.own[i]);
++    st32(p.flags + 0x1C, p.sum);
++}
++
++void fill_page(std::uint32_t viewer) {
++    const std::uint32_t s = resident(1, 0x1C8), f = s + 0x1A8;
++    if (!s || ld32(f) != kTrophies || ld32(f + 4) != 38 || !ld32(f + 0x14)) return;
++    const std::uint32_t bits = pointer(ld32(f + 8), 40), pictures = pointer(ld32(viewer + 0x7E0), kTrophies * kPicture);
++    if (!bits || !pictures || collection_sum(f, bits) != ld32(f + 0x1C) || !keys_whole()) return;
++    for (std::uint32_t i = 0; i < kTrophies; ++i)
++        if (!picture_whole(pictures + i * kPicture)) return;  // damaged: the game says so itself
++    Page p;
++    p.done = p.filled = true;
++    p.flags = f, p.bits = bits, p.key = ld32(f + 0x14), p.seed = ld32(f + 0x18), p.sum = ld32(f + 0x1C);
++    for (std::uint32_t i = 0; i < 38; ++i) p.own[i] = ld8(bits + i);
++    g_page = p;
++    std::uint32_t third = 0x437312F8u;  // the key of a picture's fourth word, its mark
++    for (std::uint32_t i = 0; i < 3; ++i) crypt_step(third, i);
++    int genuine = 0;
++    for (std::uint32_t i = 0; i < kTrophies; ++i) {
++        const std::uint8_t byte = ld8(bits + i / 8), bit = static_cast<std::uint8_t>(1u << (i % 8));
++        const std::uint32_t mark = ld32(0x00205290 + 4 * i) ^ 0x943FED16u ^ p.key ^ 0x23DACE93u;
++        if (byte & bit) {
++            genuine += (ld32(pictures + i * kPicture + 12) ^ third) == mark;
++            continue;
++        }
++        put_picture(pictures + i * kPicture, mark);
++        st8(bits + i / 8, byte | bit);
++    }
++    st32(f + 0x1C, collection_sum(f, bits));
++    // The game now gives everything out, so what the player's own trophies give is worked out here, by the game's own numbers.
++    if (g_unlocks.base != s) g_unlocks = {}, g_unlocks.base = s;
++    std::uint8_t (&e)[4] = g_unlocks.earned;
++    e[0] = genuine >= 285;
++    e[1] = genuine >= 75;
++    e[2] = genuine >= 195;
++    e[3] = static_cast<std::uint8_t>(genuine >= 240 ? 3 : genuine >= 120 ? 2 : genuine >= 45 ? 1 : 0);
++}
++
++void trophy_page() {
++    if (!g_now[trophies] && !g_page.filled) return;
++    if (module() != kBoot || ld32(0x001B6404) != 0x00205E10u || ld32(0x00205E10) != 0x001710B0u || ld32(0x001F6830) != 0x27BDFFA0u) {
++        empty_page();
++        g_page = {};
++        return;
++    }
++    const std::uint32_t list = pointer(ld32(0x001B6614), 0x64);
++    if (!list || ld32(list + 0x5C) != 0xFFFFFFFFu) return;  // the game is in the middle of its updates
++    std::uint32_t viewer = 0, n = pointer(ld32(list + 8), 0x40);
++    for (int i = 0; i < 64 && n && n != list; ++i, n = pointer(ld32(n + 8), 0x40))
++        if (ld32(n) == 0x00171CD0u) {
++            viewer = pointer(n, 0x7E4);
++            break;
++        }
++    if (!viewer || !g_now[trophies]) empty_page();
++    if (!viewer || ld32(viewer + 0x50) != 8) {
++        g_page.done = false;
++        return;
++    }
++    if (!g_now[trophies] || g_page.done) return;
++    g_page.done = true;
++    fill_page(viewer);
++}
++
+ // --- the title ---
+ 
+ struct Title {
+@@ -432,12 +776,16 @@ bool available() { return g_available; }
+ const char *label(int id) { return kInfo[id].label; }
+ const char *help(int id) { return kInfo[id].help; }
+ 
++// Two lines of the list are one switch: the haulers either obey, which they do unless told otherwise, or are stubborn. Only the second is
++// kept, so a settings line without either means that they obey.
+ std::string value_text(int id) {
++    if (id == hauler_obeys) return g_value[stubborn_haulers] ? "off" : "on";
+     const int v = g_value[id];
+     return kInfo[id].values > 2 ? "x" + std::to_string(1 << v) : v ? "on" : "off";
+ }
+ 
+ void step(int id, int delta) {
++    if (id == hauler_obeys) id = stubborn_haulers;
+     const int n = kInfo[id].values;
+     g_value[id] = ((g_value[id] + delta) % n + n) % n;
+ }
+@@ -463,7 +811,10 @@ void set_from_text(const std::string &text, std::vector<std::string> &unknown) {
+         bool known = false;
+         for (int i = 0; i < kCount && !known; ++i) {
+             if (kInfo[i].values == 2) {
+-                if (word == kInfo[i].name) values[i] = 1, known = true;
++                if (word != kInfo[i].name) continue;
++                if (i == hauler_obeys) values[stubborn_haulers] = 0;
++                else values[i] = 1;
++                known = true;
+                 continue;
+             }
+             for (int v = 0; v < kInfo[i].values; ++v)
+@@ -481,6 +832,10 @@ void vblank() {
+     scale_rewards(false);
+     if (g_now[max_fol]) fill_purse();
+     save_anywhere();
++    if (g_now[drops]) force_drops();
++    trophy_page();
++    trophy_rewards();
++    steer_hauler();
+ }
+ 
+ void battle(bool speculating) {
+@@ -497,16 +852,41 @@ void battle(bool speculating) {
+     if (g_now[hp] || settled) g_shield_was = g_now[hp] != 0;
+ }
+ 
+-void after_load() {
++void after_load(bool active_taken) {
+     if (!g_available) return;
++    g_active_in_state = active_taken;
+     g_fight = {};
+     g_shield_was = g_save_clear = true;  // the state may have been saved with these on: what is off now is taken back
+     g_title = {};
++    g_unlocks = {};
++    g_page = {};
+     g_pad_known = false;
+     g_swallowed = 0;
+     scale_rewards(true);
+ }
+ 
++bool state_saving(bool begins) {
++    static bool again = false;
++    if (begins) {
++        again = false;
++        if (!g_available) return false;
++        empty_page();  // (the page then counts the player's own; the state has no way to take them back later)
++        const std::uint32_t s = g_unlocks.covered ? resident(1, 0x1C8) : 0;
++        if (!s || s != g_unlocks.base || !unlocks_whole(s) || !std::equal(kAll, kAll + 4, g_ram + s + kUnlocks)) {
++            const Unlocks &u = g_unlocks;  // on the card screen the choice was taken back already
++            const std::uint32_t now = g_now[trophies] && u.active && !u.covered ? resident(1, 0x1C8) : 0;
++            return g_active_in_state || (now && now == u.base && same_options(now));
++        }
++        uncover_unlocks(s);
++        again = true;
++        return g_unlocks.active;
++    } else if (again) {
++        cover_unlocks(g_unlocks.base);
++        again = false;
++    }
++    return false;
++}
++
+ bool keep_item_call(Cpu &c) {
+     const std::uint32_t ra = c.r[31].w[0];
+     const bool menu = ra == 0x0034D0DCu && ld32(0x0034D0D4) == 0x0C10327Cu && ld32(0x00348380) == 0x336F574Du && ld32(0x003483A0) == 0x65746963u;
+diff --git a/runtime/src/cheats.hpp b/runtime/src/cheats.hpp
+index d3fd9b1..1c6939f 100644
+--- a/runtime/src/cheats.hpp
++++ b/runtime/src/cheats.hpp
+@@ -8,7 +8,7 @@
+ // Built-in cheats for Star Ocean: Till the End of Time, see cheats.cpp.
+ namespace ps2::cheats {
+ 
+-enum Id { hp, mp, fury, enemy_hp, exp, fol, max_fol, items, save, kCount };
++enum Id { hp, mp, fury, enemy_hp, exp, fol, max_fol, items, save, drops, trophies, hauler_obeys, stubborn_haulers, kCount };
+ 
+ bool setup();             // before the game starts, with its disc open; false: another game, and then nothing here does anything
+ bool setup_for_test();    // as if the disc were there
+@@ -27,7 +27,9 @@ void set_from_text(const std::string &text, std::vector<std::string> &unknown);
+ // The emulation thread.
+ void vblank();                           // once a real refresh
+ void battle(bool speculating);           // after the patches, also in a predicted refresh
+-void after_load();                       // a save state was loaded
++void after_load(bool active_taken = false);  // a save state was loaded, with what state_saving returned for it
++// A save state is being made: it gets what the game had without the trophies cheat. True: that took a choice of Fully Active back.
++bool state_saving(bool begins);
+ extern bool g_keep_items;
+ bool keep_item_call(Cpu &c);             // out of line: is this call the use of an item?
+ // The game is about to call the function that takes an item away. True: the call was answered here and must not run.
+diff --git a/runtime/src/quick_keys.inc b/runtime/src/quick_keys.inc
+index 9bf68c6..c4ce95f 100644
+--- a/runtime/src/quick_keys.inc
++++ b/runtime/src/quick_keys.inc
+@@ -414,8 +414,8 @@ void pads_hook(PadSample (&pads)[kPads], unsigned &apply) {
+         if (!g_rec.first && pads[p] == g_rec.last[p]) continue;
+         g_rec.last[p] = pads[p];
+         const PadSample &s = pads[p];
+-        std::snprintf(line, sizeof line, "p%d %llu %04X %u %u %u %u %u %u %d\n", p + 1, static_cast<unsigned long long>(g_frames), s.buttons, s.axes[0], s.axes[1],
+-                      s.axes[2], s.axes[3], s.l2, s.r2, s.connected ? 1 : 0);
++        std::snprintf(line, sizeof line, "p%d %llu %04X %u %u %u %u %u %u %d%s\n", p + 1, static_cast<unsigned long long>(g_frames), s.buttons, s.axes[0], s.axes[1],
++                      s.axes[2], s.axes[3], s.l2, s.r2, s.connected ? 1 : 0, s.face == 0xFF ? "" : (" " + std::to_string(s.face)).c_str());
+         g_rec.buffer += line;
+     }
+     g_rec.first = false;
+@@ -1054,7 +1054,7 @@ bool replay_active() { return quick::g_rep.active; }
+ int replay_status() { return quick::g_rep.status; }
+ void record_begin_run() { quick::record_run_start(); }
+ 
+-// Reads the file named by --replay: lines "p1".."p4 <frame> <buttons hex> <rx> <ry> <lx> <ly> <l2> <r2> <connected>", "h <frame> <hash>",
++// Reads the file named by --replay: lines "p1".."p4 <frame> <buttons hex> <rx> <ry> <lx> <ly> <l2> <r2> <connected>" (and how hard the face buttons are pressed, when that is not 255), "h <frame> <hash>",
+ // "start state <name> frame <n>" / "start power-on frame 0", "e <frame>"; other lines are the header or comments.
+ bool replay_begin() {
+     std::FILE *f = os::open(g_options.replay_path, "rb");
+@@ -1069,11 +1069,11 @@ bool replay_begin() {
+     pace::Setting held{1};  // a recording without a 'pace' line was made before the picture pace existed: off
+     while (std::fgets(line, sizeof line, f)) {
+         unsigned long long frame = 0, begin = 0;
+-        unsigned buttons, a0, a1, a2, a3, l2, r2, conn;
++        unsigned buttons, a0, a1, a2, a3, l2, r2, conn, face = 0xFF;
+         char name[200];
+         int port = 0;
+         if (std::strncmp(line, "ps2-inputs 1", 12) == 0) magic = true;
+-        else if (std::sscanf(line, "p%d %llu %x %u %u %u %u %u %u %u", &port, &frame, &buttons, &a0, &a1, &a2, &a3, &l2, &r2, &conn) == 10 && (port >= 1 && port <= 4)) {
++        else if (std::sscanf(line, "p%d %llu %x %u %u %u %u %u %u %u %u", &port, &frame, &buttons, &a0, &a1, &a2, &a3, &l2, &r2, &conn, &face) >= 10 && (port >= 1 && port <= 4)) {
+             PadSample s;
+             s.buttons = static_cast<std::uint16_t>(buttons);
+             s.axes[0] = static_cast<std::uint8_t>(a0);
+@@ -1083,6 +1083,7 @@ bool replay_begin() {
+             s.l2 = static_cast<std::uint8_t>(l2);
+             s.r2 = static_cast<std::uint8_t>(r2);
+             s.connected = conn != 0;
++            s.face = static_cast<std::uint8_t>(face);
+             r.pads[frame].emplace_back(port - 1, s);
+             r.end = std::max<std::uint64_t>(r.end, frame);
+         } else if (std::sscanf(line, "h %llu %x", &frame, &a0) == 2) {
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index b05236a..bbeb5b1 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -83,9 +83,10 @@ struct PadSample {
+     std::uint16_t buttons = 0;
+     std::uint8_t axes[4] = {0x80, 0x80, 0x80, 0x80};  // right x, right y, left x, left y (as set_pad_axis numbers them)
+     std::uint8_t l2 = 0xFF, r2 = 0xFF;                // pressure of L2 and R2
++    std::uint8_t face = 0xFF;                         // and of Triangle, Circle, Cross and Square
+     bool connected = false;
+     bool operator==(const PadSample &o) const {
+-        return buttons == o.buttons && std::memcmp(axes, o.axes, 4) == 0 && l2 == o.l2 && r2 == o.r2 && connected == o.connected;
++        return buttons == o.buttons && std::memcmp(axes, o.axes, 4) == 0 && l2 == o.l2 && r2 == o.r2 && face == o.face && connected == o.connected;
+     }
+ };
+ 
+@@ -210,18 +211,20 @@ void apply_presses() {
+     if (!g_options.presses.empty() && g_frames <= last) {
+         std::uint16_t masks[kPads] = {};
+         std::uint8_t sticks[kPads] = {};
+-        bool scripted[kPads] = {};
++        bool scripted[kPads] = {}, soft[kPads] = {};
+         for (const Press &p : g_options.presses) {
+             if (p.pad < 0 || p.pad >= kPads) continue;
+             scripted[p.pad] = true;  // the pad is released between its presses too, not left holding the last one
+             if (g_frames < p.frame || g_frames >= p.frame + p.frames) continue;
+             masks[p.pad] |= p.buttons;
+             sticks[p.pad] |= p.stick;
++            soft[p.pad] |= p.soft;
+         }
+         for (int pad = 0; pad < kPads; ++pad) {
+             if (!scripted[pad]) continue;
+             set_pad_connected(pad, true);  // a pad a script presses is plugged in for the whole run
+             set_pad_buttons(masks[pad], pad);
++            set_pad_face_pressure(soft[pad] ? kSoftPress : 0xFF, pad);
+             set_pad_axis(2, (sticks[pad] & 4u) ? 0x00 : (sticks[pad] & 8u) ? 0xFF : 0x80, pad);
+             set_pad_axis(3, (sticks[pad] & 1u) ? 0x00 : (sticks[pad] & 2u) ? 0xFF : 0x80, pad);
+         }
+@@ -276,6 +279,7 @@ void latch_pads() {
+         for (int a = 0; a < 4; ++a) iop::sio2::set_axis(p, a, pads[p].axes[a]);
+         iop::sio2::set_pressure(p, 8, pads[p].l2);
+         iop::sio2::set_pressure(p, 9, pads[p].r2);
++        for (int b = 12; b < 16; ++b) iop::sio2::set_pressure(p, b, pads[p].face);
+         iop::sio2::set_connected(p, pads[p].connected);
+     }
+ }
+@@ -669,7 +673,7 @@ bool tex_pack_on() { return g_tex_pack_on.load(std::memory_order_relaxed); }
+ namespace {
+ 
+ constexpr char kStateMagic[8] = {'P', 'S', '2', 'S', 'T', 'A', 'T', 'E'};
+-constexpr std::uint32_t kStateVersion = 13;
++constexpr std::uint32_t kStateVersion = 14;
+ 
+ std::function<void()> event_action(int id, std::uint64_t at) {
+     if (id == hw::kEventVblank) return vblank;
+@@ -748,12 +752,17 @@ void machine_state(state::Stream &s) {
+     // 11 preserves a VU0 program waiting for a VI write from the EE.
+     // 12 adds the four host pads and the selected slot of the multitap (sio2.cpp); an older state has two pads and no slot.
+     // 13 adds the HLE RPC calls that wait for their server's IOP thread (sif.cpp, g_hle_waiting); an older state has none.
++    // 14 adds whether Fully Active was taken back for the state (cheats.cpp).
+     if (version != kStateVersion && !(s.loading() && (version >= 4 && version < kStateVersion))) throw std::runtime_error("state file from another version");
+     s.set_version(version);
+     s.tag("ee");
+     s.pod(g_cpu);
+     if (s.loading() && !s.transient()) g_cpu.resume_pc = 0;
++    const bool to_file = s.saving() && !s.transient();
++    std::uint8_t active_taken = to_file && cheats::state_saving(true);
+     s.pages(g_ram, kRamSize);
++    if (to_file) cheats::state_saving(false);
++    if (!s.transient() && version >= 14) s.pod(active_taken);
+     if (s.transient()) s.bytes(g_ram + kRamSize, 64);
+     s.pages(g_spr, kScratchpadSize);
+     s.pod(g_base);
+@@ -800,7 +809,7 @@ void machine_state(state::Stream &s) {
+     if (s.loading() && !s.transient()) {
+         invalidate_window_instances();
+         disc_swap::after_load();
+-        cheats::after_load();
++        cheats::after_load(active_taken != 0);
+     }
+ }
+ 
+@@ -1622,6 +1631,7 @@ bool parse_press(const std::string &spec, Press &press) {
+     }
+     press.buttons = 0;
+     press.stick = 0;
++    press.soft = false;
+     static const char *const kStick[4] = {"lup", "ldown", "lleft", "lright"};
+     std::size_t start = 0;
+     while (start <= rest.size()) {
+@@ -1633,8 +1643,10 @@ bool parse_press(const std::string &spec, Press &press) {
+         int axis = -1;
+         for (int i = 0; i < 4; ++i)
+             if (name == kStick[i]) axis = i;
+-        if (bit < 0 && axis < 0) return false;
+-        if (bit >= 0) press.buttons |= static_cast<std::uint16_t>(1u << bit);
++        const bool soft = name == "soft";
++        if (bit < 0 && axis < 0 && !soft) return false;
++        if (soft) press.soft = true;
++        else if (bit >= 0) press.buttons |= static_cast<std::uint16_t>(1u << bit);
+         else press.stick |= static_cast<std::uint8_t>(1u << axis);
+         if (plus == std::string::npos) break;
+         start = plus + 1;
+@@ -1745,6 +1757,13 @@ void set_pad_pressure(int button, std::uint8_t value, int pad) {
+     if (slot != value) g_pad_dirty |= 1u << pad;
+     slot = value;
+ }
++void set_pad_face_pressure(std::uint8_t value, int pad) {
++    if (pad < 0 || pad >= kPads) return;
++    std::lock_guard<std::mutex> hold(g_pad_lock);
++    pad_init();
++    if (g_pad_in[pad].face != value) g_pad_dirty |= 1u << pad;
++    g_pad_in[pad].face = value;
++}
+ void set_pad_connected(int pad, bool connected) {
+     if (pad < 0 || pad >= kPads) return;
+     std::lock_guard<std::mutex> hold(g_pad_lock);
+diff --git a/tests/cheats_test.cpp b/tests/cheats_test.cpp
+index aa44989..53ed2d2 100644
+--- a/tests/cheats_test.cpp
++++ b/tests/cheats_test.cpp
+@@ -55,6 +55,22 @@ void settings() {
+     check(cheats::text() == "save", "one step switches on");
+     cheats::all_off();
+     check(cheats::text() == "off", "all off");
++    const auto haulers = [](const char *obeys, const char *stubborn) { return cheats::value_text(cheats::hauler_obeys) == obeys && cheats::value_text(cheats::stubborn_haulers) == stubborn; };
++    check(haulers("on", "off"), "the haulers obey unless told otherwise");
++    cheats::step(cheats::stubborn_haulers, 1);
++    check(haulers("off", "on") && cheats::text() == "stubborn_haulers", "stubborn on: obeys off");
++    set(cheats::text().c_str());
++    check(haulers("off", "on"), "and so it is read again");
++    cheats::step(cheats::hauler_obeys, -1);
++    check(haulers("on", "off") && cheats::text() == "off", "obeys on: stubborn off");
++    cheats::step(cheats::hauler_obeys, 1);
++    check(haulers("off", "on"), "obeys off: stubborn on");
++    cheats::all_off();
++    check(haulers("on", "off"), "all cheats off: they obey");
++    unknown.clear();
++    cheats::set_from_text("hp, hauler_obeys", unknown);
++    check(unknown.empty() && haulers("on", "off") && cheats::text() == "hp", "the name of the first line is known too");
++    set("off");
+ }
+ 
+ constexpr std::uint32_t kKey = 0x7DE3F7E3u, kB = 0x500000, kS = 0x501000, kParty = 0x510000, kEnemy = 0x511000, kActor = 0x520000, kC = 0x3E6400;
+@@ -425,6 +441,262 @@ void title() {
+     check(!fresh, "a sample that is not new is not passed on");
+ }
+ 
++// --- drops ---
++
++constexpr std::uint32_t kGame = 0x600000, kCatalog = 0x620000, kActors = 0x630000, kFoes = 0x628000;
++int chance_of(int e, int k) { return ld8(kActors + 0x1000 * e + 0xF00 + k) ^ (ld8(kActors + 0x1000 * e + 0xF10) & 0x3D); }
++void enemy(int e, bool beaten, int item0, int chance0, int item1, int chance1) {
++    const std::uint32_t a = kActors + 0x1000 * e, r = kActors + 0x30000 + 0x100 * e;
++    record(r, 300 + e, 1, beaten ? 0 : 50, 0, beaten);
++    words({{kFoes + 0x78 + 4 * e, a}, {a, 0x650000}, {a + 0xB84, r}, {a + 0xF04, 0x1111u * (e + 1)}});
++    st8(a + 0xF10, static_cast<std::uint8_t>(0xC7 + e));
++    const std::uint8_t mask = ld8(a + 0xF10) & 0x3D;
++    st32(a + 0xEF8, item0 ^ ld32(a + 0xF04) ^ 0x4CC45916u);
++    st32(a + 0xEFC, item1 ^ ld32(a + 0xF04) ^ 0x4CC45916u);
++    st8(a + 0xF00, static_cast<std::uint8_t>(chance0 ^ mask));
++    st8(a + 0xF01, static_cast<std::uint8_t>(chance1 ^ mask));
++}
++void won() {
++    make_battle();
++    st8(kS + 1, 5);
++    words({{0x252AE4, 0x284200FF}, {0x252BA8, 0xA0640F00}, {0x252D4C, 0x0C0432A8}, {0x1FA0A4, 0x90430F00}, {0x1FA0AC, 0x3042003D}, {0x1FA0C4, 0x3C034CC4},
++           {0x1FA0CC, 0x34635916}, {0x1FA0D4, 0x8C420EF8}, {kB + 0x18, 0x627000}, {0x627070, kFoes}, {0x1B64F0, kCatalog}, {0x1B64F8, kGame},
++           {0x650090, 0x1FA0C0}, {0x650094, 0x1FA0A0}});
++}
++void drops() {
++    won();
++    enemy(0, true, 100, 5, 200, 1);
++    enemy(1, true, 0, 0, 0, 0);
++    enemy(2, false, 60, 3, 0, 0);
++    enemy(3, true, 21, 9, 300, 9);
++    enemy(4, true, 400, 0, 401, 7);
++    st8(kCatalog + 32 * 20 + 0xB, 0x80);
++    st8(kGame + 0xEA60 + 12 * 299 + 8, 19);
++    st8(kGame + 0xEA60 + 12 * 299 + 9, 1);
++    check(battle_untouched("off"), "off: no drop changes");
++    set("drops");
++    for (int state : {4, 7}) {
++        st8(kS + 1, static_cast<std::uint8_t>(state));
++        frame();
++        check(chance_of(0, 0) == 5, "nothing while fighting, nor when they are being rolled");
++    }
++    st8(kS + 1, 5);
++    st32(0x252D4C, 0);
++    frame();
++    check(chance_of(0, 0) == 5, "other code there: nothing");
++    st32(0x252D4C, 0x0C0432A8);
++    frame();
++    check(chance_of(0, 0) == 255 && chance_of(0, 1) == 255, "both items of a beaten enemy");
++    check(chance_of(1, 0) == 0 && chance_of(1, 1) == 0, "one without an item stays without");
++    check(chance_of(2, 0) == 3, "one that was not beaten keeps its chance");
++    check(chance_of(3, 0) == 9 && chance_of(3, 1) == 9, "an item the game refuses, and one the party has 20 of");
++    check(chance_of(4, 0) == 0 && chance_of(4, 1) == 255, "a chance of nothing stays");
++    std::vector<std::uint8_t> before(g_ram, g_ram + kRamSize);
++    frame();
++    check(!std::memcmp(before.data(), g_ram, kRamSize), "a second time changes nothing");
++    for (int knocked = 0; knocked <= 6; ++knocked) {
++        won();
++        for (int e = 0; e < 11; ++e) enemy(e, true, 100 + e, 5, 200 + e, 1);
++        st8(kB + 0x32, static_cast<std::uint8_t>(knocked));
++        set("drops");
++        frame();
++        int sure = knocked, first = 0;
++        for (int e = 0; e < 11; ++e) sure += (chance_of(e, 0) == 255) + (chance_of(e, 1) == 255), first += chance_of(e, 0) == 255;
++        check(sure == 8 && first == 8 - knocked, "never more than the game's list holds, and one for each enemy first");
++    }
++    set("off");
++}
++
++// --- trophies ---
++
++constexpr std::uint32_t kSet = 0x560000, kRef = 0x568000, kManager = 0x569000;
++std::uint32_t lcs(std::uint32_t key, std::uint32_t at, int n) {
++    for (int i = 0; i < n; ++i) key = (static_cast<std::uint32_t>(ld8(at + i)) << 8) + key * 0x19660Du + 0x3C6EF35Fu;
++    return key & 0xFFFF;
++}
++void game_unlocks(std::uint32_t v) {  // as the game writes them
++    st32(kSet + 0x1A0, v);
++    st16(kSet + 0x1A6, 0x1234);
++    st16(kSet + 0x1A4, static_cast<std::uint16_t>(lcs(0x1234, kSet + 0x1A0, 4)));
++}
++void game_active(int v) {
++    st8(kSet + 0x27, static_cast<std::uint8_t>(v));
++    st16(kSet + 0xA6, 0x777);
++    st16(kSet + 0xA4, static_cast<std::uint16_t>(lcs(0x777, kSet + 0x26, 0x7E)));
++}
++bool settings_sealed() {
++    return ld16(kSet + 0x1A4) == lcs(ld16(kSet + 0x1A6), kSet + 0x1A0, 4) && ld16(kSet + 0xA4) == lcs(ld16(kSet + 0xA6), kSet + 0x26, 0x7E);
++}
++constexpr std::uint32_t kAllOn = 0x03010101;
++void in_field(std::uint32_t own) {
++    std::memset(g_ram, 0, kRamSize);
++    words({{0x1DD380, 0x336F574D}, {0x1DD384, 1}, {0x1CA210, kSet}, {0x1CA250, 1}, {0x1B643C, kRef}, {kRef + 0x10, kManager}, {kManager, 0x15B020}});
++    game_unlocks(own);
++    game_active(0);
++    cheats::all_off();
++    cheats::after_load();
++}
++std::uint32_t unlocks() { return ld32(kSet + 0x1A0); }
++
++void trophies() {
++    in_field(0x00000100);
++    check(battle_untouched("off"), "off: nothing is written");
++    set("trophies");
++    frame();
++    check(unlocks() == kAllOn && settings_sealed(), "everything unlocked, and sealed");
++    game_active(1);
++    st8(kManager + 0x18, 7);
++    frame();
++    check(unlocks() == 0x100 && ld8(kSet + 0x27) == 0 && settings_sealed(), "the card screen sees the player's own");
++    {  // a state made on the card screen, loaded and gone on with
++        const bool taken = cheats::state_saving(true);
++        cheats::state_saving(false);
++        cheats::after_load(taken);
++        frame();
++        check(taken && unlocks() == 0x100 && ld8(kSet + 0x27) == 0, "a state made on the card screen knows the choice, the card does not");
++    }
++    st32(kSet + 0x2C, 0x12345);  // the game saves: the play time, under a new key
++    st16(kSet + 0xA6, 0x999);
++    st16(kSet + 0xA4, static_cast<std::uint16_t>(lcs(0x999, kSet + 0x26, 0x7E)));
++    st8(kManager + 0x18, 1);
++    frame();
++    check(unlocks() == kAllOn && ld8(kSet + 0x27) == 1 && settings_sealed(), "and then they are back, after a save too");
++    for (int m : {1, 2}) {  // a state saved in the field and in a battle
++        st32(0x1DD384, static_cast<std::uint32_t>(m));
++        const bool taken = cheats::state_saving(true);
++        const std::vector<std::uint8_t> state(g_ram, g_ram + kRamSize);
++        cheats::state_saving(false);
++        check(taken && unlocks() == kAllOn && ld8(kSet + 0x27) == 1, "Fully Active is taken out of a state, and the game keeps it");
++        std::copy(state.begin(), state.end(), g_ram);
++        check(ld8(kSet + 0x27) == 0 && unlocks() == 0x100 && settings_sealed(), "the state has the player's own");
++        cheats::after_load(taken);
++        check(cheats::state_saving(true), "a state made at once knows it still");
++        cheats::state_saving(false);
++        frame();
++        check(ld8(kSet + 0x27) == 1 && settings_sealed(), "the loaded state goes on with it");
++        set("off");
++        cheats::after_load(taken);
++        std::copy(state.begin(), state.end(), g_ram);
++        frame();
++        check(ld8(kSet + 0x27) == 0, "not with the cheat off");
++        set("trophies");
++        std::copy(state.begin(), state.end(), g_ram);
++        cheats::after_load(taken);
++        frame();
++    }
++    st32(0x1DD384, 1);
++    frame();
++    st8(kManager + 0x18, 7);
++    frame();
++    game_unlocks(0x02000000);  // another save is loaded, with its own settings
++    st8(kSet + 0x30, 9);
++    game_active(0);
++    st8(kManager + 0x18, 1);
++    frame();
++    check(unlocks() == kAllOn && ld8(kSet + 0x27) == 0 && settings_sealed(), "a loaded save's own choice stays");
++    std::vector<std::uint8_t> before(g_ram, g_ram + kRamSize);
++    cheats::state_saving(true);
++    check(unlocks() == 0x02000000 && settings_sealed(), "a save state holds the player's own");
++    cheats::state_saving(false);
++    check(!std::memcmp(before.data(), g_ram, kRamSize), "and the game goes on as it was");
++    game_unlocks(0);  // New Game
++    frame();
++    st32(0x1DD384, 2);
++    set("off");
++    frame();
++    check(unlocks() == kAllOn, "switched off in a battle: not yet");
++    st32(0x1DD384, 1);
++    game_active(1);
++    frame();
++    check(unlocks() == 0 && ld8(kSet + 0x27) == 0 && settings_sealed(), "after it the player's own, and Fully Active is off with them");
++    game_unlocks(1);
++    game_active(1);
++    frame();
++    set("trophies");
++    frame();
++    set("off");
++    frame();
++    check(unlocks() == 1 && ld8(kSet + 0x27) == 1, "Fully Active stays when it was earned");
++    set("trophies");
++    st16(kSet + 0x1A4, 0);
++    frame();
++    check(unlocks() == 1, "a broken seal: hands off");
++    // the title's page takes a byte away that its own count does not give
++    in_field(0x00000001);
++    st32(0x1DD384, 3);
++    set("trophies");
++    frame();
++    game_unlocks(kAllOn & ~1u);
++    frame();
++    check(unlocks() == kAllOn, "covered again at the title");
++    set("off");
++    frame();
++    check(unlocks() == 0, "and the page's word counts for the byte it wrote");
++}
++
++// --- the hauler ---
++
++void hauler() {
++    in_field(0);
++    constexpr int kRow[][5] = {{3, 1, 4, -1, -1}, {3, 2, 19, -1, -1}, {7, 1, 8, -1, -1}, {7, 2, 10, -1, -1}, {6, 1, 7, -1, -1}, {6, 2, 14, 82, -1}, {10, 1, 22, 35, -1},
++        {10, 2, 11, 83, -1}, {14, 1, 16, 13, 35}, {14, 2, 17, 84, -1}, {15, 1, 16, 13, 35}, {15, 2, 17, 84, -1}, {24, 1, 27, 6, -1}, {24, 2, 26, -1, -1}, {24, 4, 81, -1, -1},
++        {19, 1, 20, -1, -1}, {19, 2, 28, -1, -1}, {21, 1, 80, -1, -1}, {21, 2, 23, -1, -1}, {23, 1, 30, -1, -1}, {23, 2, 24, -1, -1}, {-1, 0, 0, 0, 0}};
++    constexpr std::uint32_t kObject = 0x573000, kKind = 0x571314, kSegment = 0x571318;
++    words({{0x32B800, 0x336F574D}, {0x32B804, 0x1D}, {0x32B808, 0x32B800}, {0x32B820, 0x6F435053}, {0x32B824, 0x7269736C}, {0x32B828, 0x76614365}, {0x32D5C0, 0x38630003},
++           {0x1B6430, 0x570000}, {0x570000, 0x570100}, {0x570108, 0x570400}, {0x5704B8, 0x216}, {0x1CA214, 0x571000}, {0x1CA254, 4}, {kKind, 3}, {kSegment, 3},
++           {0x57014C, 0x572000}, {0x57201C, 0x572100}, {0x572100, 0x123}, {0x572108, kObject}, {kObject, 0x17EF20}, {kObject + 8, 0x572014}, {kObject + 0x28, 0x3FC00000}});
++    for (int i = 0; i < 22; ++i)
++        for (int k = 0; k < 5; ++k) st16(0x332200 + 10 * i + 2 * k, static_cast<std::uint16_t>(kRow[i][k]));
++    const auto order = [&](int kind, int segment, int pressed, int own, std::uint32_t pace = 0x3FC00000) {
++        st32(kKind, static_cast<std::uint32_t>(kind)), st32(kSegment, static_cast<std::uint32_t>(segment)), st32(kObject + 0x28, pace);
++        st8(kObject + 0x4E, static_cast<std::uint8_t>(0x80 | pressed)), st8(kObject + 0x4D, static_cast<std::uint8_t>(own << 4 | 1));
++    };
++    // every row of `segment` leads where the row (segment, side) leads, every other one where the game says; side 0: all as the game says
++    const auto leads = [&](int segment, int side) {
++        for (int i = 0; i < 22; ++i) {
++            const int *r = kRow[i];
++            if (side && r[0] == segment)
++                for (const auto &q : kRow)
++                    if (q[0] == segment && q[1] == side) r = q;
++            for (int k = 0; k < 5; ++k)
++                if (static_cast<std::int16_t>(ld16(0x332200 + 10 * i + 2 * k)) != (k < 2 ? kRow[i] : r)[k]) return false;
++        }
++        return true;
++    };
++    order(3, 3, 2, 1);
++    check(battle_untouched("stubborn_haulers"), "the PS2's way: the table is the game's");
++    order(0, 3, 2, 1);
++    check(battle_untouched("off"), "the steady hauler is left alone");
++    bool obey = true, fast = true;
++    for (int kind = 1; kind <= 4; ++kind)
++        for (int segment : {3, 6, 7, 10, 14, 15, 19, 21, 23, 24}) {
++            const int right = kind == 4 && segment == 21 ? 2 : 1;  // the aggressive one has no scene for the wall there
++            order(kind, segment, 1, 2), frame(), obey = obey && leads(segment, right);
++            order(kind, segment, 2, 1), frame(), obey = obey && leads(segment, 2);
++            order(kind, segment, 0, 1), frame(), obey = obey && leads(segment, right);
++            order(kind, segment, 2, 1, 0x40000000), frame(), fast = fast && leads(segment, kind == 4 ? 2 : 1);
++        }
++    check(obey, "all the others go where they are told, and straight on without an order");
++    check(fast, "too fast for a turn: only the aggressive one still takes it");
++    order(1, 24, 0, 4), frame();
++    check(leads(24, 4), "the wall straight ahead");
++    order(4, 24, 0, 4), frame();
++    check(leads(24, 1), "which the aggressive one passes by");
++    order(3, 5, 2, 1), frame();
++    check(leads(0, 0), "no junction ahead: the game's table");
++    order(3, 3, 2, 1), frame();
++    st32(0x5704B8, 0x217), order(3, 3, 1, 2), frame();
++    check(leads(3, 2), "another map: hands off");
++    st32(0x5704B8, 0x216), set("stubborn_haulers"), frame();
++    check(leads(0, 0), "the PS2's way again");
++    set("off"), frame();
++    check(leads(3, 1), "and back");
++    st32(0x57201C, 0x572014), frame();
++    check(leads(0, 0), "no hauler there: the game's table");
++    st32(0x57201C, 0x572100), st16(0x332204, 9), frame();
++    check(ld16(0x33220E) == 19 && ld16(0x332204) == 9, "a table that is not the known one: hands off");
++}
++
+ }
+ 
+ int main() {
+@@ -435,6 +707,9 @@ int main() {
+     field();
+     item();
+     title();
++    drops();
++    trophies();
++    hauler();
+     std::printf("cheats: %d checks, %d failed\n", g_checks, g_failed);
+     return g_failed != 0;
+ }
+diff --git a/tests/keymap_input_mode.cpp b/tests/keymap_input_mode.cpp
+index 8614db0..939abf1 100644
+--- a/tests/keymap_input_mode.cpp
++++ b/tests/keymap_input_mode.cpp
+@@ -169,6 +169,25 @@ int main() {
+         check(cfg.controller_port1_name == "Pad  cross = F", "the rest of the name stays");
+     }
+ 
++    // 9. the soft press: Z, unless a file from before it has another use for Z; a controller button can be given to it
++    {
++        const auto read = [](const std::string &text) {
++            keymap::Config cfg = keymap::defaults();
++            std::vector<std::string> problems;
++            keymap::parse(text, cfg, problems);
++            return cfg;
++        };
++        check(read("cross = Space\n").inputs[keymap::Soft] == std::vector<int>{SDL_SCANCODE_Z}, "an old file gets Z");
++        const keymap::Config taken = read("square = Z\n");
++        check(taken.inputs[keymap::Soft].empty() && taken.inputs[keymap::Square] == std::vector<int>{SDL_SCANCODE_Z}, "Z stays with the button that has it");
++        check(read("soft_press = B\nsquare = Z\n").inputs[keymap::Soft] == std::vector<int>{SDL_SCANCODE_B}, "the file's own key counts");
++        check(read("soft_press = none\n").inputs[keymap::Soft].empty(), "none is none");
++        check(read("pad_soft_press = leftstick\n").pad_inputs[keymap::Soft] == keymap::PadBind{keymap::PadBindKind::Button, SDL_CONTROLLER_BUTTON_LEFTSTICK}, "a controller button");
++        check(read(keymap::default_file_text()).inputs[keymap::Soft] == std::vector<int>{SDL_SCANCODE_Z}, "the file as it is first written");
++        const std::string text = keymap::with_inputs("square = Left Mouse\n", keymap::Soft, {SDL_SCANCODE_B});
++        check(read(text).inputs[keymap::Soft] == std::vector<int>{SDL_SCANCODE_B}, "the menu's line can be read back");
++    }
++
+     std::printf("keymap input_mode: %d failed\n", failed);
+     return failed ? 1 : 0;
+ }
+-- 
+2.56.1.windows.2
+

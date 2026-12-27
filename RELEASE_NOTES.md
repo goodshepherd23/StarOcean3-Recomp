@@ -1,3 +1,32 @@
+# v0.2.3
+
+Soft button presses, new lines in the Cheats list, and haulers that go where you steer.
+
+- **Soft press.** The Dragon Flute puzzle on disc 2 needs the PS2's pressure-sensitive buttons. Hold **Z** first, then tap or hold
+  Circle for a soft press; without Z it is a hard one. For a controller, give *Soft press* a button under F1, *Change keys*.
+- **Item drops: always** (cheat). Beaten enemies leave everything they can leave: eight items a battle at most, never above 20 of one.
+- **All trophy rewards** (cheat). Fully Active, the Universe and 4D difficulties, all colours and the full trophy page with Music Mode,
+  while it is on. Your own trophies and saves are not changed.
+- **Haulers in the Kirlsa Caverns turn to the side you press**, for everyone. On the PS2 only the Steady one does: the Ill-Natured one
+  goes the other way, others ignore some turns. The Cheats list has both: *Hauler obeys you*, on from the start, and *Stubborn haulers*,
+  the PS2's way. Turning one on turns the other off.
+
+Apart from the haulers, the game is unchanged while the cheats are off.
+
+**Updating:** run setup again with your two discs. Saves, settings and cheat choices are kept. Quick states (F5) from v0.2.2 still load;
+states made with v0.2.3 do not load in older versions.
+
+Checked on Windows 11 x64 in scripted runs of the real game, most of them started from prepared save states:
+
+- the four tunes of the flute: soft and hard, short and long
+- drops with the cheat on and off, in simulator battles
+- the unlocked options, the trophy page, saving with the cheat on and loading without it: nothing unearned gets into the save
+- the first junction with all five haulers, left and right, and longer rides with three of them, one to a missed jump at its end
+- with the cheats off, a battle that ends exactly as in v0.2.2, in pictures and in memory
+
+Not checked yet: the flute puzzle played through to its end, drops in fights of the story, a hauler ride
+to the exit, disc 2 in general, and the soft press on a real controller. If something does not work, please open an issue.
+
 # v0.2.2
 
 Fixes the stutter in the opening scenes and in play.
