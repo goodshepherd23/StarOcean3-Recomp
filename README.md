@@ -61,7 +61,8 @@ Press **F1** and change *Camera* to *over the shoulder*. In towns, dungeons and 
 Walls push the camera closer; right against one, it looks over the player's head. Battles, event scenes and places where the game has a
 view of its own keep the game's camera. You can switch at any time, and the choice is kept in `data\saves\keys.ini`.
 
-The game was made to be seen from above. From this low, some places show it: a black sky, walls without a top, plain textures close up.
+The game was made to be seen from above. From this low, some places show it: a black sky, walls without a top, plain textures close up. In small rooms
+there is little space behind the player, who can be out of the picture until you turn or walk on.
 
 ## Soft press
 
