@@ -16,6 +16,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 $Root = Split-Path -Parent $PSScriptRoot
+$RealData = $Data
 . (Join-Path $PSScriptRoot 'stamp.ps1')
 $stamp = Get-Stamp $Root
 $Commit = $stamp.Split(' ')[0]
@@ -52,13 +53,22 @@ function Test-Disc($path, $boot, $what) {
 Step 0.00 'Checking the disc images'
 $Disc1 = Test-Disc $Disc1 'SLUS_204.88' 'disc 1'
 $Disc2 = Test-Disc $Disc2 'SLUS_208.91' 'disc 2'
-New-Item -ItemType Directory -Force $Data, (Join-Path $Data 'logs') | Out-Null
-$free = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($Data))).AvailableFreeSpace
+New-Item -ItemType Directory -Force $Data | Out-Null
+$Data = Get-ShortData $RealData
+if ($Data -ne $RealData) { Write-Host "The data folder has a long path, so it is used through $Data" }
+New-Item -ItemType Directory -Force (Join-Path $Data 'logs') | Out-Null
+$free = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($RealData))).AvailableFreeSpace
 $Engine = Join-Path $Data 'engine'
 $stampFile = Join-Path $Engine 'so3-stamp.txt'
 $patches = @(Get-ChildItem -LiteralPath (Join-Path $Root 'patches') -Filter '*.patch' | Sort-Object Name)
 $have = (Test-Path -LiteralPath $stampFile) -and ((Get-Content -LiteralPath $stampFile -Raw).Trim() -eq $stamp)
 if (-not $have -and $free -lt 5GB) { throw ('Setup needs about 5 GB free on that drive; {0:0.0} GB are free.' -f ($free / 1GB)) }
+
+# What an earlier setup configured holds the paths of its time: made by another way to this folder, it starts over.
+$wayFile = Join-Path $Data 'way.txt'
+$way = if (Test-Path -LiteralPath $wayFile) { [IO.File]::ReadAllText($wayFile) } else { $RealData.TrimEnd('\') }
+if ($way -ne $Data -and (Test-Path -LiteralPath "$Engine\build")) { Remove-Item -LiteralPath "$Engine\build" -Recurse -Force }
+[IO.File]::WriteAllText($wayFile, $Data)
 
 if (-not $have) {
   Step 0.02 'Downloading ps2-native-recomp'
@@ -102,7 +112,7 @@ if ($LASTEXITCODE -ne 0) { throw 'Fetching the tools failed. Check the internet 
 
 if (-not $have) {
   Step 0.30 'Applying the Star Ocean 3 changes'
-  $env:GIT_CEILING_DIRECTORIES = $Data    # never treat a repository around this folder as the target
+  $env:GIT_CEILING_DIRECTORIES = "$Data;$RealData"    # never treat a repository around this folder as the target
   Push-Location -LiteralPath $Engine
   try {
     foreach ($p in $patches) {

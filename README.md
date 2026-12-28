@@ -39,7 +39,9 @@ Setup downloads its own compiler and tools (nothing has to be installed) and tak
 are; the game reads them while you play. Press **F1** in the game for controls, resolution, widescreen and sound. Saves are in
 `data\saves`, logs in `data\logs`.
 
-The folder must be on a local drive, without `;`, `%`, `[` or `]` in its path. After an update of this package, run setup again;
+The folder must be on a local drive, without `;`, `%`, `[` or `]` in its path. A deep folder is fine: the build tools stop at paths of
+about 250 characters, so a data folder with a long path is used through a short link in `%LOCALAPPDATA%\SO3Recomp`. The files
+themselves stay in the data folder. After an update of this package, run setup again;
 saves are kept.
 
 The first time you save, the game offers to format the empty memory card: choose **Yes**.

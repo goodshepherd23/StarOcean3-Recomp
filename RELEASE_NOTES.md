@@ -1,3 +1,15 @@
+# v0.2.4
+
+Fixes setup in deep folders, such as Quiver's own games folder.
+
+- **"The maximum full path to an object file is 250 characters"**: the build tools stop at paths of about that length, and Quiver's own
+  folder under `AppData` is deep enough to reach it, so setup could fail there. Setup now uses such a folder through a short link
+  in `%LOCALAPPDATA%\SO3Recomp`. The game, its saves and its settings stay where they were, and there is nothing to choose.
+
+The game itself is the same as in v0.2.3.
+
+**If setup failed for you:** update and run setup again with your two discs.
+
 # v0.2.3
 
 Soft button presses, new lines in the Cheats list, and haulers that go where you steer.

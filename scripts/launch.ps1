@@ -36,6 +36,7 @@ if ($prepare) {
   catch { Write-Host "Setup failed: $($_.Exception.Message)" -ForegroundColor Red; exit 1 }
 }
 
+try { if ([IO.Directory]::Exists($data)) { $data = Get-ShortData $data } } catch { }   # no short way: a built game starts from its own folder
 $built = Join-Path $data 'built.json'
 $engine = Join-Path $data 'engine'
 $exe = Join-Path $engine 'build\native-so3\ps2run.exe'
