@@ -1,3 +1,15 @@
+# v0.3.0
+
+An over-the-shoulder camera for exploring.
+
+- **Camera.** Press F1 and change *Camera* to *over the shoulder*: in towns, dungeons and buildings the view stays close behind the
+  player. The right stick turns and tilts it, L1 and R1 turn it too, Start puts it back behind the player, and walls push it closer.
+  Battles, event scenes and special views keep the game's own camera. It is off until you turn it on, and you can switch at any time.
+
+With the camera off, the game is the same as in v0.2.4.
+
+**Updating:** run setup again with your two discs. Saves, settings and cheat choices are kept.
+
 # v0.2.4
 
 Fixes setup in deep folders, such as Quiver's own games folder.

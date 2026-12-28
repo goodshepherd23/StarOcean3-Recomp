@@ -18,6 +18,7 @@ This port adds, as patches in `patches/`:
 - **Soft press**: a key for the few places where the PS2 felt how hard a button was pressed.
 - **Haulers that obey**: in the Kirlsa Caverns every hauler turns to the side you press. The original's stubborn ones can be switched
   back on.
+- **Over-the-shoulder camera** for exploring, off until you turn it on.
 
 ## Play
 
@@ -45,6 +46,22 @@ themselves stay in the data folder. After an update of this package, run setup a
 saves are kept.
 
 The first time you save, the game offers to format the empty memory card: choose **Yes**.
+
+## Over-the-shoulder camera
+
+Press **F1** and change *Camera* to *over the shoulder*. In towns, dungeons and buildings the view then stays close behind the player:
+
+| | |
+| --- | --- |
+| Right stick left and right, or L1 and R1 | turn the view |
+| Right stick up and down | look up and down |
+| Start | behind the player again |
+| Left stick up | walk away from the camera |
+
+Walls push the camera closer; right against one, it looks over the player's head. Battles, event scenes and places where the game has a
+view of its own keep the game's camera. You can switch at any time, and the choice is kept in `data\saves\keys.ini`.
+
+The game was made to be seen from above. From this low, some places show it: a black sky, walls without a top, plain textures close up.
 
 ## Soft press
 

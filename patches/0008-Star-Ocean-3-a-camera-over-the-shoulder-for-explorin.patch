@@ -1,0 +1,994 @@
+From e6a740fc7843d220a36edd885f390c8f75e1fcd8 Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 14:28:26 -0600
+Subject: [PATCH 8/8] Star Ocean 3: a camera over the shoulder for exploring
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                 |   8 +
+ host/keymap.cpp                |  11 ++
+ host/keymap.hpp                |   3 +
+ host/main.cpp                  |   4 +-
+ host/quickmenu.cpp             |  11 +-
+ host/quickmenu.hpp             |   3 +-
+ host/window.cpp                |  12 ++
+ runtime/src/camera.cpp         | 348 +++++++++++++++++++++++++++++++++
+ runtime/src/camera.hpp         |  24 +++
+ runtime/src/dispatch.cpp       |   3 +
+ runtime/src/system.cpp         |   3 +
+ tests/camera_test.cpp          | 235 ++++++++++++++++++++++
+ tests/keymap_widescreen.cpp    |  15 ++
+ tests/quickmenu_input_test.cpp |  26 +++
+ 14 files changed, 699 insertions(+), 7 deletions(-)
+ create mode 100644 runtime/src/camera.cpp
+ create mode 100644 runtime/src/camera.hpp
+ create mode 100644 tests/camera_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 963df73..3ec1271 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -140,6 +140,7 @@ else()
+         runtime/src/disc.cpp
+         runtime/src/disc_ahead.cpp
+         runtime/src/disc_swap.cpp
++        runtime/src/camera.cpp
+         runtime/src/cheats.cpp
+         runtime/src/disc_folder.cpp
+         runtime/src/disc_bundle.cpp
+@@ -371,6 +372,13 @@ if(NOT EMSCRIPTEN)
+     if(WIN32)
+         target_link_libraries(ps2cheatstest PRIVATE synchronization)
+     endif()
++    # Star Ocean 3's shoulder camera on made-up game memory: ninja ps2cameratest
++    add_executable(ps2cameratest EXCLUDE_FROM_ALL tests/camera_test.cpp)
++    target_include_directories(ps2cameratest PRIVATE runtime/src)
++    target_link_libraries(ps2cameratest PRIVATE ps2runtime)
++    if(WIN32)
++        target_link_libraries(ps2cameratest PRIVATE synchronization)
++    endif()
+     # which graphics chips get the draw program without wgpu's run-time checks by default (no game, no graphics): ninja ps2trustedtest
+     add_executable(ps2trustedtest EXCLUDE_FROM_ALL tests/trusted_shader.cpp)
+     target_include_directories(ps2trustedtest PRIVATE runtime/src)
+diff --git a/host/keymap.cpp b/host/keymap.cpp
+index 2509420..f92378a 100644
+--- a/host/keymap.cpp
++++ b/host/keymap.cpp
+@@ -173,6 +173,7 @@ const char *sharp_2d_word(int sharp) {
+ 
+ std::string with_sharp_2d(const std::string &file_text, int sharp) { return with_line(file_text, "sharp2d", std::string("sharp_2d = ") + sharp_2d_word(sharp)); }
+ 
++std::string with_camera(const std::string &file_text, bool shoulder) { return with_line(file_text, "camera", std::string("camera = ") + (shoulder ? "shoulder" : "game")); }
+ std::string with_widescreen(const std::string &file_text, bool on) { return with_line(file_text, "widescreen", std::string("widescreen = ") + (on ? "on" : "off")); }
+ 
+ const char *deinterlace_word(int mode) {
+@@ -526,6 +527,13 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+             else config.sharp_2d = found;
+             continue;
+         }
++        if (name == "camera") {
++            const std::string v = squash(value);
++            if (v == "shoulder") config.shoulder_camera = true;
++            else if (v == "game") config.shoulder_camera = false;
++            else bad("camera is game or shoulder, ignored");
++            continue;
++        }
+         if (name == "widescreen") {
+             const std::string v = squash(value);
+             if (v == "on" || v == "1" || v == "169") config.widescreen = 1;
+@@ -733,6 +741,9 @@ std::string default_file_text() {
+         "# 60 copy (or 60 flip, for a game that swaps two buffers) is for a menu that is slow because the game draws several pictures per\n"
+         "# refresh and the TV shows only one: the game then waits for the next refresh. Speed and pictures a second stay the same.\n"
+         "# pace = 30\n"
++        "\n# Camera while exploring (Star Ocean 3): game, or shoulder for a view from close behind the player that the right stick turns.\n"
++        "# Battles and scenes keep the game's own. The quick menu writes this line.\n"
++        "# camera = shoulder\n"
+         "\n# Widescreen: on shows a 16:9 picture (with the game's widescreen patch, when it has one), off the console's 4:3. The quick\n"
+         "# menu (F1) switches it while the game runs and writes it here. Without this line the game's own setting is used.\n"
+         "# widescreen = on\n"
+diff --git a/host/keymap.hpp b/host/keymap.hpp
+index ae0f5ed..f99ae94 100644
+--- a/host/keymap.hpp
++++ b/host/keymap.hpp
+@@ -62,6 +62,7 @@ struct Config {
+     int renderer = -1;         // who draws at the next start: 0 classic (the painter), 1 pcsx2 (PCSX2's renderer), -1 when the file has no 'renderer' line
+     int sharp_2d = -1;         // how upscaled 2D art is filtered (0 soft, 1 sharp, 2 sharpest) at the next start, -1 when the file has no line
+     std::string pace;          // the picture pace ('30', '60', 'off', ...; ps2/pace.hpp) used at the next start, "" when the file has no 'pace' line
++    bool shoulder_camera = false;  // Star Ocean 3: 'camera = shoulder', the view close behind the player while exploring
+     int widescreen = -1;       // the quick menu's widescreen switch: 1 on (16:9), 0 off (4:3), -1 when the file has no 'widescreen' line
+     int deinterlace = 0;       // 0 auto (an interlaced picture's two fields blended), 1 off (the field alone), 2 blend (three lines of each picture)
+     int bilinear = -1;         // the soft and crisp looks' filter: -1 auto (as the look says), 0 off (nearest), 1 smooth, 2 sharp
+@@ -93,6 +94,8 @@ std::string with_sharp_2d(const std::string &file_text, int sharp);
+ const char *sharp_2d_word(int sharp);  // "soft", "sharp", "sharpest"
+ // the same for the 'widescreen' line (on / off; the quick menu writes it the moment it switches)
+ std::string with_widescreen(const std::string &file_text, bool on);
++// the 'camera' line (shoulder / game)
++std::string with_camera(const std::string &file_text, bool shoulder);
+ // the same for the 'deinterlace' line (auto / off / blend)
+ const char *deinterlace_word(int mode);
+ std::string with_deinterlace(const std::string &file_text, int mode);
+diff --git a/host/main.cpp b/host/main.cpp
+index 8208a03..6a2f8d4 100644
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -1,3 +1,4 @@
++#include "../runtime/src/camera.hpp"
+ #include "../runtime/src/cheats.hpp"
+ #include "../runtime/src/cheats.hpp"
+ #include "../runtime/src/disc_swap.hpp"
+@@ -127,7 +128,7 @@ int usage() {
+                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
+                  "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--widescreen-patches file] [--patches file]\n"
+                  "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--game-dir dir]\n"
+-                 "              [--cheats hp,mp,fury,enemy_hp,exp x4,fol x4,max_fol,items,save,drops,trophies,stubborn_haulers]\n");
++                 "              [--cheats hp,mp,fury,enemy_hp,exp x4,fol x4,max_fol,items,save,drops,trophies,stubborn_haulers] [--shoulder-camera]\n");
+     return 2;
+ }
+ 
+@@ -917,6 +918,7 @@ int main(int argc, char **argv) {
+         else if (a == "--trace-threads") ps2::g_options.trace_threads = true;
+         else if (a == "--disc" && i + 1 < argc) ps2::g_options.disc_path = argv[++i];
+         else if (a == "--disc2" && i + 1 < argc) ps2::g_options.disc2_path = argv[++i];
++        else if (a == "--shoulder-camera") ps2::camera::want(true), ps2::camera::g_locked = true;  // Star Ocean 3, instead of keys.ini's line
+         else if (a == "--cheats" && i + 1 < argc) {  // Star Ocean 3's built-in ones, instead of the 'cheats' line of keys.ini
+             std::vector<std::string> unknown;
+             ps2::cheats::set_from_text(argv[++i], unknown);
+diff --git a/host/quickmenu.cpp b/host/quickmenu.cpp
+index 118ce97..f3587b8 100644
+--- a/host/quickmenu.cpp
++++ b/host/quickmenu.cpp
+@@ -109,13 +109,13 @@ constexpr const char *kFont[95] = {
+     "..... ..... .#... #.#.# ...#. ..... ..... .....",  // ~
+ };
+ 
+-constexpr int kEntries = 18;
++constexpr int kEntries = 19;
+ constexpr Command kCommands[kEntries] = {Command::resume,      Command::save,     Command::load,       Command::look,       Command::renderer,
+                                          Command::scale,       Command::tex_pack, Command::sharp_2d, Command::deinterlace, Command::bilinear,   Command::overscan,
+-                                         Command::widescreen,  Command::fullscreen, Command::sound,   Command::cheats,     Command::keys,       Command::change_keys,
++                                         Command::widescreen,  Command::camera,   Command::fullscreen, Command::sound,   Command::cheats,     Command::keys,       Command::change_keys,
+                                          Command::quit};
+ // the program's key for the same thing, shown dim at the right end of the entry
+-constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "", "", "", "", "", "F11", "", "", "", "", ""};
++constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "", "", "", "", "", "", "F11", "", "", "", "", ""};
+ constexpr int kTableRows = 10, kTableRowsMin = 6;  // lines of the binding table shown at once (fewer in a low window); the table scrolls
+ constexpr int kMainPageChars = 48, kKeysPageChars = 64;
+ constexpr int kRoomForRows = 19;  // the main page's letters are chosen as if it had this many rows, so they stay the same with 14 or 19
+@@ -247,6 +247,7 @@ std::string entry_text(int i, const Values &v, bool quit_armed, bool usable) {
+     case Command::widescreen:
+         if (v.widescreen_built) return "Widescreen: 16:9 (built into this game)";
+         return std::string("Widescreen:  < ") + (v.widescreen ? "16:9" : "4:3") + " >";
++    case Command::camera: return std::string("Camera:  < ") + (v.shoulder_camera ? "over the shoulder" : "the game's") + " >";
+     case Command::fullscreen: return std::string("Full screen: ") + (v.fullscreen ? "on" : "off");
+     case Command::sound: return v.mute ? "Sound: muted" : "Sound: volume " + std::to_string(v.volume) + "%";
+     case Command::cheats: {
+@@ -285,7 +286,7 @@ void Menu::set_tex_pack_row(bool shown) {
+ 
+ bool Menu::visible(int entry) const {
+     if (kCommands[entry] == Command::tex_pack) return tex_pack_row_;
+-    if (kCommands[entry] == Command::cheats) return cheats_ > 0;
++    if (kCommands[entry] == Command::cheats || kCommands[entry] == Command::camera) return cheats_ > 0;  // Star Ocean 3 only
+     return picture_entries_ || !classic_only(kCommands[entry]);
+ }
+ 
+@@ -483,7 +484,7 @@ Command Menu::side(int delta) {
+     if (page_ == Page::cheats) return selected_ < cheats_ ? Command::cheat : Command::none;
+     const Command c = kCommands[selected_];
+     return c == Command::look || c == Command::renderer || c == Command::scale || c == Command::sharp_2d || c == Command::deinterlace ||
+-                   c == Command::bilinear || c == Command::overscan || c == Command::widescreen || c == Command::fullscreen ||
++                   c == Command::bilinear || c == Command::overscan || c == Command::widescreen || c == Command::camera || c == Command::fullscreen ||
+                    (c == Command::tex_pack && tex_pack_usable_)
+                ? c
+                : Command::none;
+diff --git a/host/quickmenu.hpp b/host/quickmenu.hpp
+index 3b8e37a..7df9c90 100644
+--- a/host/quickmenu.hpp
++++ b/host/quickmenu.hpp
+@@ -13,7 +13,7 @@
+ namespace quickmenu {
+ 
+ enum class Command {
+-    none, resume, save, load, look, renderer, scale, tex_pack, sharp_2d, deinterlace, bilinear, overscan, widescreen, fullscreen, keys, quit,
++    none, resume, save, load, look, renderer, scale, tex_pack, sharp_2d, deinterlace, bilinear, overscan, widescreen, camera, fullscreen, keys, quit,
+     change_keys,        // the main menu's entry that opens the controls/keys page
+     input_mode,         // controls page: cycle InputMode (Keyboard + Mouse | Controller)
+     controller_device,  // controls page: cycle active Port 1 controller
+@@ -49,6 +49,7 @@ struct Values {
+     int overscan = 0;           // overscan crop preset (0 off, 1 3%, 2 5%, 3 7%, 4 10%)
+     int deinterlace = 0;        // 0 auto, 1 off, 2 blend (classic renderer only; hidden with PCSX2's)
+     int bilinear = -1;          // -1 auto (as the look says), 0 off (nearest), 1 smooth, 2 sharp (classic renderer only; hidden with PCSX2's)
++    bool shoulder_camera = false;  // Star Ocean 3: the view from behind the player while exploring
+     bool widescreen = false;    // 16:9 picture (and the game's widescreen patch words, when the run has them)
+     bool widescreen_built = false;  // the 16:9 picture is built into the game (its patch): the row cannot switch it
+     bool fullscreen = false;
+diff --git a/host/window.cpp b/host/window.cpp
+index 4927fe3..0428149 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -81,6 +81,7 @@
+ #include "mic.hpp"
+ #include "quickmenu.hpp"
+ #include "title_label.hpp"
++#include "../runtime/src/camera.hpp"
+ #include "../runtime/src/cheats.hpp"
+ #include "slow_hint.hpp"
+ #include "ps2/card_wait.hpp"
+@@ -722,6 +723,7 @@ void load_keys() {
+     g_keys.look = g_look;
+     apply_video_options();
+     remember_keys_time();
++    if (!ps2::camera::g_locked) ps2::camera::want(config.shoulder_camera);
+     if (!ps2::cheats::g_locked) {
+         std::vector<std::string> unknown;
+         ps2::cheats::set_from_text(config.cheats, unknown);
+@@ -1217,6 +1219,7 @@ void menu_paint(bool show_again = true) {
+         v.overscan = g_overscan;
+         v.deinterlace = g_keys.deinterlace;
+         v.bilinear = g_keys.bilinear;
++        v.shoulder_camera = ps2::camera::wanted();
+         v.widescreen = ps2::widescreen_wanted();
+         v.widescreen_built = ps2::g_options.widescreen_built;
+         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
+@@ -1658,6 +1661,15 @@ void menu_command(quickmenu::Command c, int step) {
+         std::fprintf(stderr, "[menu] overscan crop: %s\n", kCrop[g_overscan]);
+         break;
+     }
++    case Command::camera: {
++        const bool shoulder = !ps2::camera::wanted();
++        ps2::camera::want(shoulder);
++        g_keys.shoulder_camera = shoulder;
++        set_notice(shoulder ? "Camera: over the shoulder" : "Camera: the game's");
++        std::fprintf(stderr, "[menu] camera %s\n", shoulder ? "shoulder" : "game");
++        if (!ps2::camera::g_locked) rewrite_keys_file([shoulder](const std::string &t) { return keymap::with_camera(t, shoulder); }, "camera setting");
++        break;
++    }
+     case Command::widescreen: {
+         // takes effect at the game's next frame (the 16:9 stretch and the game's widescreen words together; ps2::set_widescreen)
+         if (ps2::g_options.widescreen_built) {
+diff --git a/runtime/src/camera.cpp b/runtime/src/camera.cpp
+new file mode 100644
+index 0000000..992721e
+--- /dev/null
++++ b/runtime/src/camera.cpp
+@@ -0,0 +1,348 @@
++// The shoulder camera for exploring in Star Ocean: Till the End of Time (SLUS-20488 / SLUS-20891): close behind the player at head height.
++//
++// The game's own camera goes on as always (its place, its wall test, what depends on its distance). Only the finished view is exchanged,
++// at the moment the drawn camera brings itself up to date: its place, and the point it looks at. The one thing shared with the game is the
++// direction around the player, as walking goes by it. So with this off, in scenes and in special views the game's picture is there at once.
++// Battles have another program module and are never touched. Nothing here writes code, and every pointer is followed anew each time.
++#include "camera.hpp"
++
++#include "cheats.hpp"
++#include "ps2/memory.hpp"
++#include "ps2/snapshot.hpp"
++
++#include <algorithm>
++#include <atomic>
++#include <bit>
++#include <cmath>
++#include <cstdio>
++#include <cstdlib>
++#include <numbers>
++
++namespace ps2::camera {
++
++bool g_watch = false;
++bool g_locked = false;
++
++namespace {
++
++constexpr float kPi = std::numbers::pi_v<float>, kDegree = kPi / 180.0f;
++// lengths in the game's units: the player is about 180 high. y points down.
++constexpr float kDistance = 300.0f, kSide = 42.0f, kRaise = 8.0f, kClear = 30.0f, kAboveGround = 28.0f;
++constexpr float kPitch = 6.0f * kDegree, kLookUp = -30.0f * kDegree, kLookDown = 55.0f * kDegree;
++constexpr float kTurn = 2.6f * kDegree, kTilt = 1.5f * kDegree;  // the most a refresh
++constexpr float kStick = 80.0f;                                 // the game's readings go from -80 to 80
++constexpr float kRoomy = 170.0f, kTight = 80.0f, kOver = 92.0f, kDown = 22 * kDegree;  // close to the head: from here on, all the way, how far up, and how much more down it looks
++constexpr float kBlend = 20.0f, kLetOut = 9.0f;                 // refreshes from the game's view to this one; units a refresh away from a wall
++
++struct Vec {
++    float x = 0, y = 0, z = 0;
++    Vec operator+(Vec o) const { return {x + o.x, y + o.y, z + o.z}; }
++    Vec operator-(Vec o) const { return {x - o.x, y - o.y, z - o.z}; }
++    Vec operator*(float k) const { return {x * k, y * k, z * k}; }
++};
++float dot(Vec a, Vec b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
++bool sane(Vec v) { return std::abs(v.x) < 1e6f && std::abs(v.y) < 1e6f && std::abs(v.z) < 1e6f; }  // (false for a NaN too)
++
++struct State {
++    std::uint32_t field = 0, map = ~0u;  // the field camera and the map it was last on for
++    float weight = 0;                    // 0 the game's view, 1 this one
++    float pitch = kPitch, distance = kDistance, side = kSide;
++    float to_turn = 0;                   // still to turn after "camera back"
++    bool wrote = false;                  // the drawn camera holds a view from here
++};
++State g_state;
++std::atomic<bool> g_wanted{false};
++bool g_on = false;
++
++std::uint32_t pointer(std::uint32_t v, std::uint32_t size) {
++    v &= 0x1FFFFFFFu;
++    return v >= 0x100000u && !(v & 3u) && v <= kRamSize - size ? v : 0;
++}
++float f32(std::uint32_t at) { return std::bit_cast<float>(ld32(at)); }
++void put(std::uint32_t at, float v) { st32(at, std::bit_cast<std::uint32_t>(v)); }
++Vec vec(std::uint32_t at) { return {f32(at), f32(at + 4), f32(at + 8)}; }
++
++// a transform's place, and the marks that have the game work out its matrices again
++void place(std::uint32_t transform, Vec v) {
++    put(transform + 0x20, v.x);
++    put(transform + 0x24, v.y);
++    put(transform + 0x28, v.z);
++    st8(transform + 0x50, 1);
++    st8(transform + 0x51, 0);
++    st8(transform + 0x52, 0);
++}
++// The point looked at: the view reads it from the matrices, which the game has already worked out by then.
++void place_aim(std::uint32_t transform, Vec v) {
++    place(transform, v);
++    for (const std::uint32_t matrix : {transform + 0x90, transform + 0xD0}) put(matrix + 0x0C, v.x), put(matrix + 0x1C, v.y), put(matrix + 0x2C, v.z);
++}
++
++// --- walls: the boxes and spheres the player is stopped by, and those the game keeps for its own camera ---
++
++struct Ray {
++    Vec from, along;    // along: of length 1
++    float length;
++};
++
++// how far along the ray a shape grown by `clear` is met; a start already within that margin only counts the shape as far as it is from it
++float meet_box(const Ray &r, Vec centre, const Vec (&axis)[3], Vec half, float clear) {
++    const Vec d = r.from - centre;
++    const float at[3] = {dot(d, axis[0]), dot(d, axis[1]), dot(d, axis[2])}, h[3] = {half.x, half.y, half.z};
++    const float go[3] = {dot(r.along, axis[0]), dot(r.along, axis[1]), dot(r.along, axis[2])};
++    float away = -1e9f;
++    for (int i = 0; i < 3; ++i) away = std::max(away, std::abs(at[i]) - h[i]);
++    if (away <= 0) return r.length;  // inside: a wall that is not one for this map's player
++    clear = std::min(clear, away - 0.25f);
++    float in = 0, out = r.length;
++    for (int i = 0; i < 3; ++i) {
++        const float reach = h[i] + clear;
++        if (std::abs(go[i]) < 1e-6f) {
++            if (std::abs(at[i]) > reach) return r.length;
++            continue;
++        }
++        const float a = (-reach - at[i]) / go[i], b = (reach - at[i]) / go[i];
++        in = std::max(in, std::min(a, b));
++        out = std::min(out, std::max(a, b));
++    }
++    return in <= out ? in : r.length;
++}
++
++float meet_ball(const Ray &r, Vec centre, float radius, float clear) {
++    const Vec d = r.from - centre;
++    const float away = std::sqrt(dot(d, d)) - radius;
++    if (away <= 0) return r.length;
++    radius += std::min(clear, away - 0.25f);
++    const float b = dot(d, r.along), q = b * b - (dot(d, d) - radius * radius);
++    if (q < 0 || b > 0) return r.length;
++    return std::clamp(-b - std::sqrt(q), 0.0f, r.length);
++}
++
++struct Walk {
++    const Ray &ray;
++    std::uint32_t records;
++    float free;
++    int left = 4000;  // shapes: a broken tree must not hang the game
++
++    void run(std::uint32_t node, int depth) {
++        constexpr std::uint8_t kMask = 0x82;  // 2: stops the player, 0x80: the game's camera
++        for (; node && left > 0; node += 0x20) {
++            --left;
++            if (ld8(node + 9) & kMask) {
++                const std::uint32_t transform = pointer(ld32(node + 4), 0x110);
++                const int first = static_cast<std::int16_t>(ld16(node + 0xE));
++                if (first >= 0 && transform && (ld8(node + 8) & kMask)) shapes(transform, records + 0x20u * static_cast<std::uint32_t>(first));
++                if (depth < 16) run(pointer(ld32(node), 0x20), depth + 1);
++            }
++            if ((ld8(node + 0xA) & 0x20) || node + 0x40 > kRamSize) return;
++        }
++    }
++    void shapes(std::uint32_t transform, std::uint32_t record) {
++        Vec row[3];
++        float shift[3];
++        for (std::uint32_t i = 0; i < 3; ++i) row[i] = vec(transform + 0xD0 + 16 * i), shift[i] = f32(transform + 0xDC + 16 * i);
++        Vec axis[3] = {{row[0].x, row[1].x, row[2].x}, {row[0].y, row[1].y, row[2].y}, {row[0].z, row[1].z, row[2].z}};
++        float scale[3];
++        for (int i = 0; i < 3; ++i) {
++            scale[i] = std::sqrt(dot(axis[i], axis[i]));
++            if (!(scale[i] > 1e-3f && scale[i] < 1e3f)) return;  // not worked out yet
++            axis[i] = axis[i] * (1.0f / scale[i]);
++        }
++        for (; left > 0 && record + 0x20 <= kRamSize; record += 0x20) {
++            --left;
++            const std::uint8_t info = ld8(record + 0xC);
++            const Vec half = vec(record), local = vec(record + 0x10);
++            if (!(info & 0x10)) {  // switched off by the map (a door that stands open)
++                const Vec centre{dot(row[0], local) + shift[0], dot(row[1], local) + shift[1], dot(row[2], local) + shift[2]};
++                if ((info & 15) == 0) free = std::min(free, meet_box(ray, centre, axis, {half.x * scale[0], half.y * scale[1], half.z * scale[2]}, kClear));
++                else if ((info & 15) == 1) free = std::min(free, meet_ball(ray, centre, f32(record + 0x1C) * scale[0], kClear));
++            }
++            if (info & 0x20) return;
++        }
++    }
++};
++
++// --- the ground: grids of heights. False: this one has nothing at that place ---
++
++bool ground(std::uint32_t entry, Vec at, float &height) {
++    const std::uint32_t t = pointer(ld32(entry), 0x254), grid = t ? pointer(ld32(t + 0x250), 0x24) : 0;
++    if (!grid) return false;
++    float local[2];
++    for (std::uint32_t i = 0; i < 2; ++i) {
++        const std::uint32_t row = t + 0x210 + 32 * i;
++        local[i] = f32(row) * at.x + f32(row + 4) * at.y + f32(row + 8) * at.z + f32(row + 12);
++    }
++    const auto word = [&](std::uint32_t i) { return static_cast<std::int32_t>(ld32(grid + 4 * i)); };
++    const std::int32_t wide = word(0), deep = word(1), stride = word(2), rows = word(3);
++    if (wide <= 0 || deep <= 0 || stride < 2 || rows < 2 || stride > 4096 || rows > 4096 || grid + 0x20 + 2 * static_cast<std::uint64_t>(stride) * rows > kRamSize) return false;
++    const float x = (local[0] - word(4)) / wide, z = (local[1] - word(5)) / deep;
++    if (!(x >= 0 && z >= 0 && x < stride - 1 && z < rows - 1)) return false;
++    const int cx = static_cast<int>(x), cz = static_cast<int>(z);
++    const auto cell = [&](int ix, int iz) { return static_cast<std::int16_t>(ld16(grid + 0x20 + 2 * static_cast<std::uint32_t>(ix + iz * stride))); };
++    const std::int16_t a = cell(cx, cz), b = cell(cx + 1, cz), c = cell(cx, cz + 1), d = cell(cx + 1, cz + 1);
++    if (std::max({a, b, c, d}) >= 0x7FFE) return false;  // a hole
++    const float fx = x - cx, fz = z - cz;
++    height = f32(t + 0x9C + 16) + (a * (1 - fx) + b * fx) * (1 - fz) + (c * (1 - fx) + d * fx) * fz;
++    return true;
++}
++
++float above_ground(std::uint32_t map, const Ray &r, float free) {
++    const std::uint32_t entries = pointer(ld32(map + 0xD0), 0x1C), count = std::min(ld32(map + 0xD4), 32u);
++    if (!entries || entries + 0x1C * count > kRamSize) return free;
++    constexpr float kStep = 20.0f;
++    for (std::uint32_t i = 0; i < count; ++i) {
++        float h;
++        if (!ground(entries + 0x1C * i, r.from, h) || r.from.y >= h) continue;  // a floor over the head
++        const float gap = std::min(kAboveGround, h - r.from.y - 0.25f);
++        for (float at = kStep; at < free + kStep; at += kStep) {
++            const Vec p = r.from + r.along * std::min(at, free);
++            if (ground(entries + 0x1C * i, p, h) && p.y > h - gap) {
++                free = std::max(0.0f, at - kStep);
++                break;
++            }
++        }
++    }
++    return free;
++}
++
++float free_way(std::uint32_t map, Vec from, Vec along, float length) {
++    const Ray r{from, along, length};
++    float free = length;
++    const std::uint32_t channel = pointer(ld32(map + 0xA8), 4), shapes = channel ? pointer(ld32(channel), 0x50) : 0;
++    if (shapes) {
++        if (const std::uint32_t records = pointer(ld32(shapes + 0xC), 0x20)) {
++            Walk w{r, records, length};
++            w.run(shapes + 0x30, 0);
++            free = w.free;
++        }
++    }
++    return above_ground(map, r, free);
++}
++
++// --- the direction around the player, as the game keeps it: also what "up" on the left stick means ---
++
++float turned(float a) { return a - 2 * kPi * std::round(a / (2 * kPi)); }
++
++float yaw(std::uint32_t field) { return std::atan2(f32(field + 0x220), f32(field + 0x200)); }
++
++void set_yaw(std::uint32_t field, float y) {
++    y = turned(y);
++    const float s = std::sin(y), c = std::cos(y), hs = std::sin(y / 2), hc = std::cos(y / 2);
++    put(field + 0x174, y < 0 ? y + 2 * kPi : y);
++    for (const std::uint32_t q : {field + 0x190, field + 0x1A0}) put(q, 0), put(q + 4, hs), put(q + 8, 0), put(q + 12, hc);
++    put(field + 0x1B0, 1.0f);
++    st32(field + 0xA0, ld32(field + 0xA0) & ~1u);  // no turn under way
++    put(field + 0x200, c), put(field + 0x208, -s), put(field + 0x220, s), put(field + 0x228, c);
++}
++
++// the direction that looks the way the actor faces
++float behind(std::uint32_t actor) {
++    const float qy = f32(actor + 0x34), qw = f32(actor + 0x3C);
++    return std::atan2(-2 * qy * qw, -(qw * qw - qy * qy));
++}
++
++float bent(std::int32_t reading) {  // slow near the middle
++    const float v = std::clamp(static_cast<float>(reading) / kStick, -1.0f, 1.0f);
++    return v * std::sqrt(std::abs(v));
++}
++
++void run(std::uint32_t drawn, State &s) {
++    if (ld32(0x001DD380) != 0x336F574Du || ld32(0x001DD384) != 1u || ld32(drawn) != 0x00179080u) return;  // the field module, its camera
++    const std::uint32_t ref = pointer(ld32(0x001B6430), 4), context = ref ? pointer(ld32(ref), 0xE0) : 0;
++    const std::uint32_t field = context ? pointer(ld32(context + 0x14), 0x380) : 0;
++    // the picture is drawn through the map's own camera object, or the field's; the game moves it and its aim by these two links
++    if (!field || (ld32(field + 0x308) & 0x1FFFFFFFu) != drawn) return;
++    const std::uint32_t aim = pointer(ld32(drawn + 0x210), 0x210), loader = pointer(ld32(context + 8), 0xF8);
++    if (!aim || !loader) return;
++    const std::uint32_t map = pointer(ld32(loader + 0xDC), 0x200), script = pointer(ld32(context + 0x38), 0x4CC), input = pointer(ld32(context + 0x10), 0x44);
++    const std::uint32_t player = pointer(ld32(context + 0x18), 0x100);
++    const bool shown = (ld32(field + 0x30) & 0x1FFFFFFFu) == drawn && (ld32(field + 0x250) & 0x1FFFFFFFu) == aim;
++    const bool ready = shown && map && script && input && player && !(ld8(field + 0x370) & 0x10) && (ld8(loader + 0xF5) & 0x20);
++    const bool follows = ready && ld8(field + 0x36E) == 0 && (ld32(field + 0x2C0) & 0x10) && !(ld32(field + 0xA0) & 0x80) &&
++                         (ld32(field + 0x2F0) & 0x1FFFFFFFu) == player && !(ld8(script + 0x4C8) & 1);
++    const float ticks = f32(0x001B6688) >= 0 ? std::min(f32(0x001B6688), 6.0f) : 0.0f;
++
++    if (!ready || s.field != field) s.weight = 0, s.to_turn = 0;
++    if (g_on && follows) {
++        if (s.field != field || s.map != ld32(loader + 0xB8)) {  // a new map, or just switched on: from behind the player at once
++            const bool arrived = s.field != 0 && s.field == field;
++            s = State{.field = field, .map = ld32(loader + 0xB8), .weight = arrived ? 1.0f : 0.0f, .pitch = s.pitch, .wrote = s.wrote};
++            set_yaw(field, behind(player));
++        }
++        s.weight = std::min(1.0f, s.weight + ticks / kBlend);
++        const float turn = bent(static_cast<std::int32_t>(ld32(input + 0x34))), tilt = bent(static_cast<std::int32_t>(ld32(input + 0x38)));
++        if (ld32(input + 0x24) & 8) s.to_turn = turned(behind(player) - yaw(field));  // the game's button for its usual direction
++        if (turn != 0) s.to_turn = 0;
++        float by = -turn * kTurn * ticks;  // to the right is less
++        if (s.to_turn != 0) {
++            const float part = std::abs(s.to_turn) < 0.01f ? s.to_turn : s.to_turn * std::min(1.0f, 0.18f * ticks);
++            by += part, s.to_turn -= part;
++            s.pitch += (kPitch - s.pitch) * std::min(1.0f, 0.18f * ticks);
++            set_yaw(field, yaw(field) + by);
++        } else if (by != 0) set_yaw(field, yaw(field) + by);
++        s.pitch = std::clamp(s.pitch + tilt * kTilt * ticks, kLookUp, kLookDown);
++    } else {
++        s.weight = std::max(0.0f, s.weight - ticks / kBlend);
++        s.to_turn = 0;
++    }
++    const Vec game_eye = vec(field + 0x40) + vec(field + 0x50), game_aim = vec(field + 0x260) + vec(field + 0x270);
++    if (s.weight <= 0) {
++        if (!g_on) s.field = 0, s.map = ~0u;
++        if (s.wrote && shown && sane(game_eye) && sane(game_aim)) place(drawn, game_eye), place_aim(aim, game_aim);
++        s.wrote = false;
++        return;
++    }
++    if (!map || !sane(game_eye) || !sane(game_aim)) return;
++
++    const float y = yaw(field);
++    const Vec right{-std::cos(y), 0, -std::sin(y)};
++    const Vec ahead{std::cos(s.pitch) * std::sin(y), std::sin(s.pitch), -std::cos(s.pitch) * std::cos(y)};
++    const Vec head = game_aim - Vec{0, kRaise, 0};
++    const auto eased = [&](float &now, float free) { now = free < now ? free : std::min(free, now + kLetOut * ticks); };
++    eased(s.side, free_way(map, head, right, kSide));
++    const Vec shoulder = head + right * s.side;
++    eased(s.distance, free_way(map, shoulder, ahead * -1.0f, kDistance));
++    // With a wall close behind there is no room beside the head: the nearer, the more the eye goes in line with it and up, to look over it
++    // instead of having half a face at the edge of the picture.
++    const float near = std::clamp((kRoomy - s.distance) / (kRoomy - kTight), 0.0f, 1.0f);
++    Vec eye = shoulder - ahead * s.distance;
++    if (near > 0) {
++        Vec from = head + right * (s.side * (1 - near));
++        from = from - Vec{0, free_way(map, from, {0, -1, 0}, kOver * near), 0};  // up first: beside the wall there is no room to
++        eye = from - ahead * std::min(s.distance, free_way(map, from, ahead * -1.0f, kDistance));
++    }
++    const float down = std::min(s.pitch + kDown * near * std::min(1.0f, s.distance / 60.0f), std::max(s.pitch, 60 * kDegree));
++    const Vec look = eye + Vec{std::cos(down) * std::sin(y), std::sin(down), -std::cos(down) * std::cos(y)} * kDistance;
++
++    const float w = s.weight * s.weight * (3 - 2 * s.weight);
++    place(drawn, game_eye + (eye - game_eye) * w);
++    place_aim(aim, game_aim + (look - game_aim) * w);
++    s.wrote = true;
++    static const bool trace = std::getenv("PS2_CAMERA_LOG") != nullptr;
++    if (trace && !snapshot::speculating())
++        std::fprintf(stderr, "[camera] map %X weight %.2f yaw %.1f behind %.1f pitch %.1f distance %.0f side %.0f player %.0f %.0f %.0f eye %.0f %.0f %.0f\n", s.map, s.weight, y / kDegree,
++                     behind(player) / kDegree, s.pitch / kDegree, s.distance, s.side, f32(player + 0x20), f32(player + 0x24), f32(player + 0x28), eye.x, eye.y, eye.z);
++}
++
++}
++
++bool available() { return cheats::available(); }
++bool wanted() { return g_wanted; }
++void want(bool on) { g_wanted = on; }
++
++void vblank() {
++    if (!available()) return;
++    g_on = g_wanted;
++    g_watch = g_on || g_state.weight > 0 || g_state.wrote;
++}
++
++void after_load() {
++    g_state = {.wrote = g_state.wrote};
++}
++
++void view_call(Cpu &c) {
++    State s = g_state;  // a predicted refresh is taken back afterwards, so what it notes is thrown away
++    run(c.r[4].w[0] & 0x1FFFFFFFu, s);
++    if (!snapshot::speculating()) g_state = s;
++}
++
++}
+diff --git a/runtime/src/camera.hpp b/runtime/src/camera.hpp
+new file mode 100644
+index 0000000..f951744
+--- /dev/null
++++ b/runtime/src/camera.hpp
+@@ -0,0 +1,24 @@
++#pragma once
++#include "ps2/cpu.hpp"
++
++#include <cstdint>
++
++// The shoulder camera for exploring in Star Ocean: Till the End of Time, see camera.cpp.
++namespace ps2::camera {
++
++bool available();              // this game, with its disc open (cheats::available)
++bool wanted();                 // the setting; any thread
++void want(bool on);
++extern bool g_locked;          // --shoulder-camera was given: keys.ini does not count, and is not written
++
++// The emulation thread.
++extern bool g_watch;           // switched on, or the last picture still had some of it
++void vblank();                 // once a real refresh
++void after_load();             // a save state was loaded
++void view_call(Cpu &c);        // out of line
++// The game is about to bring its drawn camera up to date: the view is exchanged here, and the call runs as always.
++inline void view(Cpu &c, std::uint32_t pc) {
++    if (pc == 0x004E1C30u && g_watch) [[unlikely]] view_call(c);
++}
++
++}
+diff --git a/runtime/src/dispatch.cpp b/runtime/src/dispatch.cpp
+index 91d97d1..2017ccf 100644
+--- a/runtime/src/dispatch.cpp
++++ b/runtime/src/dispatch.cpp
+@@ -1,4 +1,5 @@
+ #include "interp.hpp"
++#include "camera.hpp"
+ #include "cheats.hpp"
+ #include "hw.hpp"
+ #include "ee_tier1.hpp"
+@@ -638,6 +639,7 @@ void call_quiet(Cpu &c, std::uint32_t target, std::uint32_t depth) {
+         return;
+     }
+     if (cheats::keep_item(c, target)) [[unlikely]] return;
++    camera::view(c, target);
+     if (!g_force_tier1 && !interp_forced(target) && !(target & kUnwind)) {
+         const UnitInfo *u = unit_for(target);
+         if (const std::uint16_t id = u ? u->entries[(target - u->base) >> 2] : 0) [[clang::musttail]] return u->function(c, id, depth);
+@@ -692,6 +694,7 @@ void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
+     if (pc & kUnwind) return;
+     if (pc == kHandlerReturn || pc == kIdle) return;
+     if (cheats::keep_item(c, pc)) [[unlikely]] return;
++    camera::view(c, pc);
+     if (g_force_tier1 || (g_forced.on && interp_forced(pc))) [[clang::musttail]] return interpret(c, 0u, depth);
+     const UnitInfo *u = unit_for(pc);
+     const std::uint16_t id = u ? u->entries[(pc - u->base) >> 2] : 0;
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index bbeb5b1..761ea04 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -1,4 +1,5 @@
+ #include "dmac.hpp"
++#include "camera.hpp"
+ #include "cheats.hpp"
+ #include "disc_swap.hpp"
+ #include "dispatch_cache.hpp"
+@@ -441,6 +442,7 @@ void vblank() {
+     crash::test_poll(crash::Thread::Game);
+     disc_swap::vblank();
+     cheats::vblank();
++    camera::vblank();
+     // Offline EE cache preparation: capture only explicitly requested frames.
+     // Disabled for normal runs; the filenames retain the frame and address so
+     // a headless preparer can associate each image with the scripted input.
+@@ -810,6 +812,7 @@ void machine_state(state::Stream &s) {
+         invalidate_window_instances();
+         disc_swap::after_load();
+         cheats::after_load(active_taken != 0);
++        camera::after_load();
+     }
+ }
+ 
+diff --git a/tests/camera_test.cpp b/tests/camera_test.cpp
+new file mode 100644
+index 0000000..208e6fa
+--- /dev/null
++++ b/tests/camera_test.cpp
+@@ -0,0 +1,235 @@
++// Star Ocean 3's shoulder camera (runtime/src/camera.cpp) on made-up game memory: ninja -C build/tests ps2cameratest
++#include "camera.hpp"
++#include "cheats.hpp"
++
++#include "ps2/memory.hpp"
++#include "ps2/snapshot.hpp"
++#include "ps2/system.hpp"
++
++#include <bit>
++#include <cmath>
++#include <cstdio>
++#include <cstring>
++#include <initializer_list>
++#include <memory>
++
++using namespace ps2;
++
++namespace {
++
++int g_checks = 0, g_failed = 0;
++void check(bool ok, const char *what) {
++    ++g_checks;
++    if (ok) return;
++    ++g_failed;
++    std::fprintf(stderr, "FAIL: %s\n", what);
++}
++
++constexpr std::uint32_t kRef = 0x300000, kContext = 0x301000, kField = 0x310000, kDrawn = 0x320000, kAim = 0x321000, kLoader = 0x330000, kMap = 0x331000,
++                        kScript = 0x340000, kInput = 0x350000, kPlayer = 0x360000, kChannel = 0x370000, kShapes = 0x371000, kRecords = 0x372000, kWall = 0x373000,
++                        kEntry = 0x380000, kGrid = 0x381000, kCells = 0x382000;
++
++float f(std::uint32_t at) { return std::bit_cast<float>(ld32(at)); }
++void put(std::uint32_t at, std::initializer_list<float> list) {
++    for (const float v : list) st32(at, std::bit_cast<std::uint32_t>(v)), at += 4;
++}
++void unit(std::uint32_t at) {
++    for (std::uint32_t i = 0; i < 4; ++i) put(at + 16 * i, {i == 0 ? 1.f : 0.f, i == 1 ? 1.f : 0.f, i == 2 ? 1.f : 0.f, i == 3 ? 1.f : 0.f});
++}
++
++std::unique_ptr<Cpu> g_c = std::make_unique<Cpu>();
++void draw() {
++    // the game writes its own view first, every time
++    put(kDrawn + 0x20, {f(kField + 0x40), f(kField + 0x44), f(kField + 0x48)});
++    put(kAim + 0x20, {f(kField + 0x260), f(kField + 0x264), f(kField + 0x268)});
++    for (std::uint32_t i = 0; i < 3; ++i) put(kAim + 0x9C + 16 * i, {f(kField + 0x260 + 4 * i)});  // worked out before the view is
++    camera::vblank();
++    g_c->r[4].w[0] = kDrawn;
++    camera::view(*g_c, 0x004E1C30);
++}
++void draw(int n) {
++    while (n-- > 0) draw();
++}
++
++struct V { float x, y, z; };
++V eye() { return {f(kDrawn + 0x20), f(kDrawn + 0x24), f(kDrawn + 0x28)}; }
++V aim() { return {f(kAim + 0x9C), f(kAim + 0xAC), f(kAim + 0xBC)}; }  // LibCamera::update looks at the matrix, not at the place
++bool near(float a, float b, float by = 1.0f) { return std::abs(a - b) <= by; }
++bool game_view() { return near(eye().x, 0, .01f) && near(eye().y, -900, .01f) && near(eye().z, 631, .01f) && near(aim().y, -146, .01f); }
++float behind_player() { return std::hypot(eye().x - f(kPlayer + 0x20), eye().z - f(kPlayer + 0x28)); }
++
++// the player at the origin, looking along -z (the picture of yaw 0); the game's camera high behind
++void make() {
++    std::memset(g_ram, 0, kRamSize);
++    st32(0x001DD380, 0x336F574D), st32(0x001DD384, 1), st32(0x001B6430, kRef), st32(kRef, kContext);
++    put(0x001B6688, {1.0f});
++    st32(kContext + 8, kLoader), st32(kContext + 0x10, kInput), st32(kContext + 0x14, kField), st32(kContext + 0x18, kPlayer), st32(kContext + 0x38, kScript);
++    st32(kDrawn, 0x00179080), st32(kDrawn + 0x210, kAim), st8(kDrawn + 0x51, 1);
++    st32(kField + 0x308, kDrawn), st32(kField + 0x30, kDrawn), st32(kField + 0x250, kAim), st32(kField + 0x2F0, kPlayer), st32(kField + 0x2C0, 0x10); st8(kField + 0x370, 0x23);  // as in the game while exploring
++    put(kField + 0x40, {0, -900, 631, 1}), put(kField + 0x260, {0, -146, 0, 1});
++    unit(kField + 0x200);
++    put(kField + 0x160, {1.0f});  // the map's usual direction
++    put(kPlayer + 0x30, {0, 1, 0, 0});  // a half turn: faces -z
++    st32(kLoader + 0xB8, 0x48), st32(kLoader + 0xDC, kMap), st8(kLoader + 0xF5, 0x20);
++}
++
++void wall(float x, float y, float z, float hx, float hy, float hz, int mask = 3) {
++    st32(kMap + 0xA8, kChannel), st32(kChannel, kShapes), st32(kShapes + 0xC, kRecords), st32(kShapes + 0x34, kWall);
++    st8(kShapes + 0x38, static_cast<std::uint8_t>(mask)), st8(kShapes + 0x39, static_cast<std::uint8_t>(mask)), st8(kShapes + 0x3A, 0x20);
++    unit(kWall + 0xD0);
++    put(kWall + 0xDC, {x}), put(kWall + 0xEC, {y}), put(kWall + 0xFC, {z});
++    put(kRecords, {hx, hy, hz}), st8(kRecords + 0xC, 0x20);
++}
++
++void fresh() {
++    camera::want(false);
++    make();
++    camera::after_load();
++    draw();
++    camera::after_load();
++}
++
++void view() {
++    fresh();
++    draw();
++    check(game_view(), "off: the game's view");
++    check(!camera::g_watch, "off: nothing is watched");
++    camera::want(true);
++    draw(5);
++    check(eye().y < -160 && eye().y > -900 && !game_view(), "switched on: eased, not at once");
++    draw(40);
++    check(near(behind_player(), 300, 12) && eye().z > 0, "close behind the player");
++    check(eye().y > -230 && eye().y < -120, "at head height");
++    check(eye().x < -20, "a little to the player's right, which is -x here: so the player stands left of the middle");
++    check(near(aim().x, eye().x) && aim().z < eye().z, "looking the way the player faces");
++    check(ld8(kDrawn + 0x50) == 1 && ld8(kDrawn + 0x51) == 0 && ld8(kAim + 0x51) == 0, "the matrices are worked out anew");
++    check(f(kField + 0x44) == -900 && f(kField + 0x264) == -146, "the game's own camera stays where it is");
++    camera::want(false);
++    draw(40);
++    check(game_view(), "off again: the game's view");
++}
++
++void turning() {
++    fresh();
++    camera::want(true);
++    draw(40);
++    st32(kInput + 0x34, 80), draw(10), st32(kInput + 0x34, 0);
++    check(aim().x < eye().x - 50, "stick right: the view goes to the right");
++    const float y = std::atan2(f(kField + 0x220), f(kField + 0x200));
++    check(near(y * 57.29578f, -26, 1), "ten refreshes of full stick are 26 degrees");
++    check(near(f(kField + 0x174), y + 6.2831853f, .001f) && near(f(kField + 0x1A4), std::sin(y / 2), .001f) && near(f(kField + 0x1AC), std::cos(y / 2), .001f) &&
++              near(f(kField + 0x208), -f(kField + 0x220), .001f) && near(f(kField + 0x228), f(kField + 0x200), .001f) && f(kField + 0x160) == 1.0f,
++          "the game walks by the same direction, and its usual one is kept");
++    st32(kInput + 0x24, 8), draw(), st32(kInput + 0x24, 0), draw(60);
++    check(near(std::atan2(f(kField + 0x220), f(kField + 0x200)), 0, .02f), "the button for the usual direction: behind the player");
++    const float level = aim().y - eye().y;
++    st32(kInput + 0x38, static_cast<std::uint32_t>(-80)), draw(10), st32(kInput + 0x38, 0);
++    check(aim().y - eye().y < level - 40, "stick up: looks up");
++    st32(kInput + 0x38, 80), draw(200), st32(kInput + 0x38, 0);
++    check(eye().y < -300 && eye().z > 50, "stick down: from above, but not over the top");
++    st32(kInput + 0x38, static_cast<std::uint32_t>(-80)), draw(200), st32(kInput + 0x38, 0);
++    check(eye().y <= f(kPlayer + 0x24) + 200 && aim().y < eye().y - 100, "and up, with an end");
++    put(0x001B6688, {0.0f});
++    const V before = eye();
++    st32(kInput + 0x34, 80), draw(10);
++    check(near(before.x, eye().x, .01f) && near(before.z, eye().z, .01f), "time stands still: so does the camera");
++}
++
++void walls() {
++    fresh();
++    camera::want(true), draw(60);
++    const float usual = eye().y, side = std::abs(eye().x);  // with room
++    wall(0, -200, 180, 400, 200, 20);  // across the way back, its near side at z 160
++    camera::want(true);
++    draw(60);
++    check(eye().z < 135 && eye().z > 100, "a wall behind: in front of it");
++    wall(0, -200, 120, 400, 200, 20), draw(60);  // its near side at z 100
++    check(eye().z < 75 && std::abs(eye().x) < side * .4f && eye().y < usual - 55, "closer still: in line with the head and above it");
++    check(near(aim().y - eye().y, 141, 4), "and it looks down a little more");
++    wall(0, -200, 180, 400, 200, 20, 1);
++    draw(3);
++    check(eye().z < 170, "the wall gone: let out slowly");
++    draw(60);
++    check(eye().z > 280, "one that only stops other people does not count");
++    wall(0, -20, 180, 400, 20, 20), draw(60);
++    check(eye().z > 280, "a low one is looked over");
++    wall(-60, -200, 0, 20, 200, 400), draw(60);
++    check(eye().x > -12 && eye().x <= 0 && eye().z > 280, "a wall at the right shoulder: behind the player instead");
++    st8(kRecords + 0xC, 0x30), draw(60);
++    check(eye().x < -30, "one that is switched off");
++    st8(kRecords + 0xC, 0x21), put(kRecords + 0x1C, {60}), put(kWall + 0xDC, {-42}), put(kWall + 0xFC, {250}), put(kWall + 0xEC, {-180}), draw(60);
++    check(eye().z < 170, "a pillar");
++    st32(kShapes + 0x30, kShapes + 0x30), st8(kShapes + 0x3A, 0), draw(2);
++    check(true, "a broken tree comes to an end");
++}
++
++void hill() {
++    fresh();
++    st32(kMap + 0xD0, kEntry), st32(kMap + 0xD4, 1), st32(kEntry, kGrid), st32(kGrid + 0x250, kCells);
++    unit(kGrid + 0x90), unit(kGrid + 0x210);
++    const int head[8] = {100, 100, 20, 20, -1000, -1000, 900, 900};
++    for (std::uint32_t i = 0; i < 8; ++i) st32(kCells + 4 * i, static_cast<std::uint32_t>(head[i]));
++    for (std::uint32_t z = 0; z < 20; ++z)
++        for (std::uint32_t x = 0; x < 20; ++x) st16(kCells + 0x20 + 2 * (x + 20 * z), static_cast<std::uint16_t>(z > 10 ? -250 * (static_cast<int>(z) - 10) : 0));
++    camera::want(true);
++    draw(60);
++    check(eye().y < -2.5f * eye().z - 20 && eye().z > 5, "a slope behind: above it");
++    for (std::uint32_t i = 0; i < 400; ++i) st16(kCells + 0x20 + 2 * i, 0x7FFF);
++    draw(60);
++    check(eye().z > 280, "a hole in the ground is no ground");
++}
++
++void hands_off() {
++    fresh();
++    camera::want(true);
++    draw(40);
++    st8(kScript + 0x4C8, 1), draw(5);
++    check(!game_view() && eye().y < -160, "a scene begins: eased");
++    draw(30);
++    check(game_view(), "in the scene: the game's view");
++    st8(kScript + 0x4C8, 0), draw(40);
++    check(near(behind_player(), 300, 12), "after it: back");
++    st8(kField + 0x36E, 1), draw(40);
++    check(game_view(), "a fixed camera of the map");
++    st8(kField + 0x36E, 0), draw(40);
++    st32(kField + 0x30, 0x390000), draw();
++    check(game_view(), "a camera the game does not move along with the player: at once");
++    st32(kField + 0x30, kDrawn), draw(40);
++    st8(kField + 0x370, 0x33), draw();
++    check(game_view(), "the game is about to change its camera");
++    st8(kField + 0x370, 0x23), draw(40);
++    st32(0x001DD384, 2), draw();
++    check(game_view(), "battle");
++    st32(0x001DD384, 1), draw(40);
++    // a new map: the player faces +x there
++    st32(kLoader + 0xB8, 0x49), put(kPlayer + 0x30, {0, -std::sin(.7853982f), 0, std::cos(.7853982f)}  /* as measured in the game */), draw();
++    check(near(behind_player(), 300, 12), "a new map: at once");
++    check(aim().x > eye().x + 200, "and from behind the player");
++    snapshot::predicting = true;
++    st32(kInput + 0x38, 80), draw(20), st32(kInput + 0x38, 0);
++    snapshot::predicting = false;
++    const float down = aim().y - eye().y;
++    draw();
++    check(aim().y - eye().y < down + .5f && near(aim().y - eye().y, 31, 3), "a predicted refresh leaves no trace");
++    st32(kField + 0x40, 0x7FC00000), draw();
++    check(true, "values that are no numbers");
++    for (const std::uint32_t at : {kContext + 8, kContext + 0x10, kContext + 0x14, kContext + 0x18, kContext + 0x38, kDrawn + 0x210, kLoader + 0xDC}) {
++        const std::uint32_t was = ld32(at);
++        for (const std::uint32_t bad : {0u, 0xFFFFFFFFu, 0x01FFFFFCu}) st32(at, bad), draw(2);
++        st32(at, was);
++    }
++    check(true, "pointers to nowhere");
++}
++
++}
++
++int main() {
++    if (!cheats::setup_for_test()) return 1;
++    view();
++    turning();
++    walls();
++    hill();
++    hands_off();
++    std::printf("camera: %d checks, %d failed\n", g_checks, g_failed);
++    return g_failed != 0;
++}
+diff --git a/tests/keymap_widescreen.cpp b/tests/keymap_widescreen.cpp
+index d13f2a6..ebf9d99 100644
+--- a/tests/keymap_widescreen.cpp
++++ b/tests/keymap_widescreen.cpp
+@@ -60,6 +60,21 @@ int main() {
+     keymap::parse(text, config, p);
+     check(config.scale == 3 && p.empty(), "the scale line and the rest of the file survive");
+     check(widescreen_of(keymap::with_widescreen("", true)) == 1, "an empty file gets the line");
++    // the 'camera' line of Star Ocean 3, written by the quick menu's row the same way
++    const auto camera_of = [](const std::string &file, std::size_t &bad) {
++        keymap::Config c = keymap::defaults();
++        std::vector<std::string> found;
++        keymap::parse(file, c, found);
++        bad = found.size();
++        return c.shoulder_camera;
++    };
++    check(!camera_of(keymap::default_file_text(), problems) && problems == 0, "the game's camera unless asked otherwise");
++    check(camera_of(" Camera =  Shoulder \n", problems) && problems == 0, "camera = shoulder");
++    check(!camera_of("camera = shoulder\ncamera = game\n", problems) && problems == 0, "camera = game");
++    check(!camera_of("camera = sideways\n", problems) && problems == 1, "a bad camera is a problem and changes nothing");
++    text = keymap::with_camera(keymap::with_camera(text, false), true);
++    check(camera_of(text, problems) && problems == 0 && count_lines(text, "camera =") == 1, "with_camera writes one line, read back as shoulder");
++    check(!camera_of(keymap::with_camera(text, false), problems) && widescreen_of(text) == 0, "and as game; the other lines stay");
+     std::printf("keymap widescreen: %d failed\n", failed);
+     return failed ? 1 : 0;
+ }
+diff --git a/tests/quickmenu_input_test.cpp b/tests/quickmenu_input_test.cpp
+index a0ceef5..77f90c3 100644
+--- a/tests/quickmenu_input_test.cpp
++++ b/tests/quickmenu_input_test.cpp
+@@ -375,6 +375,31 @@ void test_cheats_page() {
+     }
+ }
+ 
++// Star Ocean 3's Camera line: between Widescreen and Fullscreen, switched by left, right and Enter, and in no other game's menu
++void test_camera_row() {
++    using quickmenu::Command;
++    quickmenu::Menu m;
++    quickmenu::Values v = full_values(0);
++    m.open();
++    check(m.row_text(Command::camera, v).empty(), "no Camera line in another game");
++    for (int i = 0; i < 25; ++i, m.move(1)) check(m.side(1) != Command::camera, "and it cannot be reached");
++    m.set_cheats(9);
++    check(m.row_text(Command::camera, v) == "Camera:  < the game's >", "the game's camera");
++    v.shoulder_camera = true;
++    check(m.row_text(Command::camera, v) == "Camera:  < over the shoulder >", "over the shoulder");
++    m.open();
++    int found = 0;
++    for (int i = 0; i < 25 && !found; ++i) {
++        if (m.side(1) == Command::camera) ++found;
++        else m.move(1);
++    }
++    check(found && m.side(-1) == Command::camera && m.choose() == Command::camera && m.is_open(), "left, right and Enter switch it, the menu stays");
++    m.move(-1);
++    check(m.side(1) == Command::widescreen, "below Widescreen");
++    m.move(2);
++    check(m.side(1) == Command::fullscreen, "above Fullscreen");
++}
++
+ // The word alone, on black, as the window shows it over a title picture (to be laid over one).
+ void word_pictures(const std::string &folder) {
+     for (int i = 0; i < 4; ++i) {
+@@ -426,6 +451,7 @@ int main(int argc, char **argv) {
+     }
+     test_sizes();
+     test_cheats_page();
++    test_camera_row();
+     test_cheats_picture();
+     test_quickmenu_modes_and_capture();
+     test_defaults_popup();
