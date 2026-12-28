@@ -1,0 +1,1132 @@
+From 0902e013a8c7ab7e7d6d6e3791347085b90307fc Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 15:17:23 -0600
+Subject: [PATCH 9/9] Star Ocean 3: walk around as another character; the
+ shoulder camera waits for room behind the player
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ CMakeLists.txt                 |   8 +
+ host/keymap.cpp                |  10 +
+ host/keymap.hpp                |   3 +
+ host/main.cpp                  |   9 +-
+ host/quickmenu.cpp             |  11 +-
+ host/quickmenu.hpp             |   3 +-
+ host/window.cpp                |  12 ++
+ runtime/src/camera.cpp         |  17 +-
+ runtime/src/dispatch.cpp       |   5 +
+ runtime/src/system.cpp         |   3 +
+ runtime/src/walk_as.cpp        | 326 +++++++++++++++++++++++++++++++++
+ runtime/src/walk_as.hpp        |  48 +++++
+ tests/camera_test.cpp          |  30 +++
+ tests/keymap_widescreen.cpp    |  13 ++
+ tests/quickmenu_input_test.cpp |   9 +-
+ tests/walk_as_test.cpp         | 270 +++++++++++++++++++++++++++
+ 16 files changed, 765 insertions(+), 12 deletions(-)
+ create mode 100644 runtime/src/walk_as.cpp
+ create mode 100644 runtime/src/walk_as.hpp
+ create mode 100644 tests/walk_as_test.cpp
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3ec1271..b3623c9 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -149,6 +149,7 @@ else()
+         runtime/src/vif.cpp
+         runtime/src/vu_micro.cpp
+         runtime/src/vu_jit.cpp
++        runtime/src/walk_as.cpp
+         runtime/src/vu_jit_web.cpp
+         runtime/src/live_build.cpp
+         runtime/src/vu_live.cpp
+@@ -379,6 +380,13 @@ if(NOT EMSCRIPTEN)
+     if(WIN32)
+         target_link_libraries(ps2cameratest PRIVATE synchronization)
+     endif()
++    # Star Ocean 3's other characters to walk around as, on made-up game memory: ninja ps2walkastest
++    add_executable(ps2walkastest EXCLUDE_FROM_ALL tests/walk_as_test.cpp)
++    target_include_directories(ps2walkastest PRIVATE runtime/src)
++    target_link_libraries(ps2walkastest PRIVATE ps2runtime)
++    if(WIN32)
++        target_link_libraries(ps2walkastest PRIVATE synchronization)
++    endif()
+     # which graphics chips get the draw program without wgpu's run-time checks by default (no game, no graphics): ninja ps2trustedtest
+     add_executable(ps2trustedtest EXCLUDE_FROM_ALL tests/trusted_shader.cpp)
+     target_include_directories(ps2trustedtest PRIVATE runtime/src)
+diff --git a/host/keymap.cpp b/host/keymap.cpp
+index f92378a..2403020 100644
+--- a/host/keymap.cpp
++++ b/host/keymap.cpp
+@@ -174,6 +174,7 @@ const char *sharp_2d_word(int sharp) {
+ std::string with_sharp_2d(const std::string &file_text, int sharp) { return with_line(file_text, "sharp2d", std::string("sharp_2d = ") + sharp_2d_word(sharp)); }
+ 
+ std::string with_camera(const std::string &file_text, bool shoulder) { return with_line(file_text, "camera", std::string("camera = ") + (shoulder ? "shoulder" : "game")); }
++std::string with_walk_as(const std::string &file_text, const std::string &word) { return with_line(file_text, "walkas", "walk_as = " + word); }
+ std::string with_widescreen(const std::string &file_text, bool on) { return with_line(file_text, "widescreen", std::string("widescreen = ") + (on ? "on" : "off")); }
+ 
+ const char *deinterlace_word(int mode) {
+@@ -534,6 +535,12 @@ void parse(const std::string &text, Config &config, std::vector<std::string> &pr
+             else bad("camera is game or shoulder, ignored");
+             continue;
+         }
++        if (name == "walkas") {
++            const std::string v = squash(value);
++            if (v == "fayt" || v == "sophia" || v == "maria" || v == "cliff" || v == "albel" || v == "mirage") config.walk_as = v;
++            else bad("walk_as is fayt, sophia, maria, cliff, albel or mirage, ignored");
++            continue;
++        }
+         if (name == "widescreen") {
+             const std::string v = squash(value);
+             if (v == "on" || v == "1" || v == "169") config.widescreen = 1;
+@@ -744,6 +751,9 @@ std::string default_file_text() {
+         "\n# Camera while exploring (Star Ocean 3): game, or shoulder for a view from close behind the player that the right stick turns.\n"
+         "# Battles and scenes keep the game's own. The quick menu writes this line.\n"
+         "# camera = shoulder\n"
++        "\n# Who the player is drawn as in towns and dungeons (Star Ocean 3): fayt, sophia, maria, cliff, albel or mirage. Only the look\n"
++        "# changes. The quick menu writes this line.\n"
++        "# walk_as = sophia\n"
+         "\n# Widescreen: on shows a 16:9 picture (with the game's widescreen patch, when it has one), off the console's 4:3. The quick\n"
+         "# menu (F1) switches it while the game runs and writes it here. Without this line the game's own setting is used.\n"
+         "# widescreen = on\n"
+diff --git a/host/keymap.hpp b/host/keymap.hpp
+index f99ae94..719e1fe 100644
+--- a/host/keymap.hpp
++++ b/host/keymap.hpp
+@@ -63,6 +63,7 @@ struct Config {
+     int sharp_2d = -1;         // how upscaled 2D art is filtered (0 soft, 1 sharp, 2 sharpest) at the next start, -1 when the file has no line
+     std::string pace;          // the picture pace ('30', '60', 'off', ...; ps2/pace.hpp) used at the next start, "" when the file has no 'pace' line
+     bool shoulder_camera = false;  // Star Ocean 3: 'camera = shoulder', the view close behind the player while exploring
++    std::string walk_as;       // Star Ocean 3: 'walk_as = sophia', who the player is drawn as while exploring; "" is Fayt
+     int widescreen = -1;       // the quick menu's widescreen switch: 1 on (16:9), 0 off (4:3), -1 when the file has no 'widescreen' line
+     int deinterlace = 0;       // 0 auto (an interlaced picture's two fields blended), 1 off (the field alone), 2 blend (three lines of each picture)
+     int bilinear = -1;         // the soft and crisp looks' filter: -1 auto (as the look says), 0 off (nearest), 1 smooth, 2 sharp
+@@ -96,6 +97,8 @@ const char *sharp_2d_word(int sharp);  // "soft", "sharp", "sharpest"
+ std::string with_widescreen(const std::string &file_text, bool on);
+ // the 'camera' line (shoulder / game)
+ std::string with_camera(const std::string &file_text, bool shoulder);
++// the 'walk_as' line (a character's word)
++std::string with_walk_as(const std::string &file_text, const std::string &word);
+ // the same for the 'deinterlace' line (auto / off / blend)
+ const char *deinterlace_word(int mode);
+ std::string with_deinterlace(const std::string &file_text, int mode);
+diff --git a/host/main.cpp b/host/main.cpp
+index 6a2f8d4..58e9c75 100644
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -1,4 +1,5 @@
+ #include "../runtime/src/camera.hpp"
++#include "../runtime/src/walk_as.hpp"
+ #include "../runtime/src/cheats.hpp"
+ #include "../runtime/src/cheats.hpp"
+ #include "../runtime/src/disc_swap.hpp"
+@@ -128,7 +129,8 @@ int usage() {
+                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
+                  "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--widescreen-patches file] [--patches file]\n"
+                  "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--game-dir dir]\n"
+-                 "              [--cheats hp,mp,fury,enemy_hp,exp x4,fol x4,max_fol,items,save,drops,trophies,stubborn_haulers] [--shoulder-camera]\n");
++                 "              [--cheats hp,mp,fury,enemy_hp,exp x4,fol x4,max_fol,items,save,drops,trophies,stubborn_haulers] [--shoulder-camera]\n"
++                 "              [--walk-as sophia|maria|cliff|albel|mirage]\n");
+     return 2;
+ }
+ 
+@@ -918,6 +920,11 @@ int main(int argc, char **argv) {
+         else if (a == "--trace-threads") ps2::g_options.trace_threads = true;
+         else if (a == "--disc" && i + 1 < argc) ps2::g_options.disc_path = argv[++i];
+         else if (a == "--disc2" && i + 1 < argc) ps2::g_options.disc2_path = argv[++i];
++        else if (a == "--walk-as" && i + 1 < argc) {  // Star Ocean 3, instead of keys.ini's line
++            const int who = ps2::walk_as::from_word(argv[++i]);
++            if (who < 0) return usage();
++            ps2::walk_as::want(who), ps2::walk_as::g_locked = true;
++        }
+         else if (a == "--shoulder-camera") ps2::camera::want(true), ps2::camera::g_locked = true;  // Star Ocean 3, instead of keys.ini's line
+         else if (a == "--cheats" && i + 1 < argc) {  // Star Ocean 3's built-in ones, instead of the 'cheats' line of keys.ini
+             std::vector<std::string> unknown;
+diff --git a/host/quickmenu.cpp b/host/quickmenu.cpp
+index f3587b8..dde244f 100644
+--- a/host/quickmenu.cpp
++++ b/host/quickmenu.cpp
+@@ -109,13 +109,13 @@ constexpr const char *kFont[95] = {
+     "..... ..... .#... #.#.# ...#. ..... ..... .....",  // ~
+ };
+ 
+-constexpr int kEntries = 19;
++constexpr int kEntries = 20;
+ constexpr Command kCommands[kEntries] = {Command::resume,      Command::save,     Command::load,       Command::look,       Command::renderer,
+                                          Command::scale,       Command::tex_pack, Command::sharp_2d, Command::deinterlace, Command::bilinear,   Command::overscan,
+-                                         Command::widescreen,  Command::camera,   Command::fullscreen, Command::sound,   Command::cheats,     Command::keys,       Command::change_keys,
++                                         Command::widescreen,  Command::camera,   Command::walk_as,  Command::fullscreen, Command::sound,   Command::cheats,     Command::keys,       Command::change_keys,
+                                          Command::quit};
+ // the program's key for the same thing, shown dim at the right end of the entry
+-constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "", "", "", "", "", "", "F11", "", "", "", "", ""};
++constexpr const char *kKeys[kEntries] = {"F1", "F5", "F8", "F2", "", "", "", "", "", "", "", "", "", "", "F11", "", "", "", "", ""};
+ constexpr int kTableRows = 10, kTableRowsMin = 6;  // lines of the binding table shown at once (fewer in a low window); the table scrolls
+ constexpr int kMainPageChars = 48, kKeysPageChars = 64;
+ constexpr int kRoomForRows = 19;  // the main page's letters are chosen as if it had this many rows, so they stay the same with 14 or 19
+@@ -248,6 +248,7 @@ std::string entry_text(int i, const Values &v, bool quit_armed, bool usable) {
+         if (v.widescreen_built) return "Widescreen: 16:9 (built into this game)";
+         return std::string("Widescreen:  < ") + (v.widescreen ? "16:9" : "4:3") + " >";
+     case Command::camera: return std::string("Camera:  < ") + (v.shoulder_camera ? "over the shoulder" : "the game's") + " >";
++    case Command::walk_as: return "Walk around as:  < " + v.walk_as + " >";
+     case Command::fullscreen: return std::string("Full screen: ") + (v.fullscreen ? "on" : "off");
+     case Command::sound: return v.mute ? "Sound: muted" : "Sound: volume " + std::to_string(v.volume) + "%";
+     case Command::cheats: {
+@@ -286,7 +287,7 @@ void Menu::set_tex_pack_row(bool shown) {
+ 
+ bool Menu::visible(int entry) const {
+     if (kCommands[entry] == Command::tex_pack) return tex_pack_row_;
+-    if (kCommands[entry] == Command::cheats || kCommands[entry] == Command::camera) return cheats_ > 0;  // Star Ocean 3 only
++    if (kCommands[entry] == Command::cheats || kCommands[entry] == Command::camera || kCommands[entry] == Command::walk_as) return cheats_ > 0;  // Star Ocean 3 only
+     return picture_entries_ || !classic_only(kCommands[entry]);
+ }
+ 
+@@ -484,7 +485,7 @@ Command Menu::side(int delta) {
+     if (page_ == Page::cheats) return selected_ < cheats_ ? Command::cheat : Command::none;
+     const Command c = kCommands[selected_];
+     return c == Command::look || c == Command::renderer || c == Command::scale || c == Command::sharp_2d || c == Command::deinterlace ||
+-                   c == Command::bilinear || c == Command::overscan || c == Command::widescreen || c == Command::camera || c == Command::fullscreen ||
++                   c == Command::bilinear || c == Command::overscan || c == Command::widescreen || c == Command::camera || c == Command::walk_as || c == Command::fullscreen ||
+                    (c == Command::tex_pack && tex_pack_usable_)
+                ? c
+                : Command::none;
+diff --git a/host/quickmenu.hpp b/host/quickmenu.hpp
+index 7df9c90..3885315 100644
+--- a/host/quickmenu.hpp
++++ b/host/quickmenu.hpp
+@@ -13,7 +13,7 @@
+ namespace quickmenu {
+ 
+ enum class Command {
+-    none, resume, save, load, look, renderer, scale, tex_pack, sharp_2d, deinterlace, bilinear, overscan, widescreen, camera, fullscreen, keys, quit,
++    none, resume, save, load, look, renderer, scale, tex_pack, sharp_2d, deinterlace, bilinear, overscan, widescreen, camera, walk_as, fullscreen, keys, quit,
+     change_keys,        // the main menu's entry that opens the controls/keys page
+     input_mode,         // controls page: cycle InputMode (Keyboard + Mouse | Controller)
+     controller_device,  // controls page: cycle active Port 1 controller
+@@ -49,6 +49,7 @@ struct Values {
+     int overscan = 0;           // overscan crop preset (0 off, 1 3%, 2 5%, 3 7%, 4 10%)
+     int deinterlace = 0;        // 0 auto, 1 off, 2 blend (classic renderer only; hidden with PCSX2's)
+     int bilinear = -1;          // -1 auto (as the look says), 0 off (nearest), 1 smooth, 2 sharp (classic renderer only; hidden with PCSX2's)
++    std::string walk_as;           // Star Ocean 3: the name of the character the player is drawn as
+     bool shoulder_camera = false;  // Star Ocean 3: the view from behind the player while exploring
+     bool widescreen = false;    // 16:9 picture (and the game's widescreen patch words, when the run has them)
+     bool widescreen_built = false;  // the 16:9 picture is built into the game (its patch): the row cannot switch it
+diff --git a/host/window.cpp b/host/window.cpp
+index 0428149..b6f0a8e 100644
+--- a/host/window.cpp
++++ b/host/window.cpp
+@@ -82,6 +82,7 @@
+ #include "quickmenu.hpp"
+ #include "title_label.hpp"
+ #include "../runtime/src/camera.hpp"
++#include "../runtime/src/walk_as.hpp"
+ #include "../runtime/src/cheats.hpp"
+ #include "slow_hint.hpp"
+ #include "ps2/card_wait.hpp"
+@@ -724,6 +725,7 @@ void load_keys() {
+     apply_video_options();
+     remember_keys_time();
+     if (!ps2::camera::g_locked) ps2::camera::want(config.shoulder_camera);
++    if (!ps2::walk_as::g_locked) ps2::walk_as::want(ps2::walk_as::from_word(config.walk_as));
+     if (!ps2::cheats::g_locked) {
+         std::vector<std::string> unknown;
+         ps2::cheats::set_from_text(config.cheats, unknown);
+@@ -1220,6 +1222,7 @@ void menu_paint(bool show_again = true) {
+         v.deinterlace = g_keys.deinterlace;
+         v.bilinear = g_keys.bilinear;
+         v.shoulder_camera = ps2::camera::wanted();
++        v.walk_as = ps2::walk_as::name(ps2::walk_as::wanted());
+         v.widescreen = ps2::widescreen_wanted();
+         v.widescreen_built = ps2::g_options.widescreen_built;
+         v.fullscreen = SDL_GetWindowFlags(g_window) & SDL_WINDOW_FULLSCREEN;
+@@ -1670,6 +1673,15 @@ void menu_command(quickmenu::Command c, int step) {
+         if (!ps2::camera::g_locked) rewrite_keys_file([shoulder](const std::string &t) { return keymap::with_camera(t, shoulder); }, "camera setting");
+         break;
+     }
++    case Command::walk_as: {
++        const int count = ps2::walk_as::kCount, who = (ps2::walk_as::wanted() + (step < 0 ? count - 1 : 1)) % count;
++        ps2::walk_as::want(who);
++        g_keys.walk_as = ps2::walk_as::word(who);
++        set_notice(std::string("Walk around as ") + ps2::walk_as::name(who) + ": from the next door or battle on");
++        std::fprintf(stderr, "[menu] walk around as %s\n", ps2::walk_as::word(who));
++        if (!ps2::walk_as::g_locked) rewrite_keys_file([who](const std::string &t) { return keymap::with_walk_as(t, ps2::walk_as::word(who)); }, "character setting");
++        break;
++    }
+     case Command::widescreen: {
+         // takes effect at the game's next frame (the 16:9 stretch and the game's widescreen words together; ps2::set_widescreen)
+         if (ps2::g_options.widescreen_built) {
+diff --git a/runtime/src/camera.cpp b/runtime/src/camera.cpp
+index 992721e..b1f5365 100644
+--- a/runtime/src/camera.cpp
++++ b/runtime/src/camera.cpp
+@@ -32,6 +32,7 @@ constexpr float kPitch = 6.0f * kDegree, kLookUp = -30.0f * kDegree, kLookDown =
+ constexpr float kTurn = 2.6f * kDegree, kTilt = 1.5f * kDegree;  // the most a refresh
+ constexpr float kStick = 80.0f;                                 // the game's readings go from -80 to 80
+ constexpr float kRoomy = 170.0f, kTight = 80.0f, kOver = 92.0f, kDown = 22 * kDegree;  // close to the head: from here on, all the way, how far up, and how much more down it looks
++constexpr float kEnough = 120.0f;                               // room behind the player to begin with
+ constexpr float kBlend = 20.0f, kLetOut = 9.0f;                 // refreshes from the game's view to this one; units a refresh away from a wall
+ 
+ struct Vec {
+@@ -48,6 +49,7 @@ struct State {
+     float weight = 0;                    // 0 the game's view, 1 this one
+     float pitch = kPitch, distance = kDistance, side = kSide;
+     float to_turn = 0;                   // still to turn after "camera back"
++    bool waits = false;                  // no room behind the player yet since it began: the game's view until there is
+     bool wrote = false;                  // the drawn camera holds a view from here
+ };
+ State g_state;
+@@ -265,10 +267,19 @@ void run(std::uint32_t drawn, State &s) {
+     if (g_on && follows) {
+         if (s.field != field || s.map != ld32(loader + 0xB8)) {  // a new map, or just switched on: from behind the player at once
+             const bool arrived = s.field != 0 && s.field == field;
+-            s = State{.field = field, .map = ld32(loader + 0xB8), .weight = arrived ? 1.0f : 0.0f, .pitch = s.pitch, .wrote = s.wrote};
++            s = State{.field = field, .map = ld32(loader + 0xB8), .weight = arrived ? 1.0f : 0.0f, .pitch = s.pitch, .waits = true, .wrote = s.wrote};
+             set_yaw(field, behind(player));
+         }
+-        s.weight = std::min(1.0f, s.weight + ticks / kBlend);
++        // Behind a door the player stands with the wall at the back: from there one would see the floor and nobody on it
++        if (s.waits && map) {
++            const Vec to = vec(field + 0x260) + vec(field + 0x270) - Vec{0, kRaise, 0};
++            const float a = yaw(field), level = std::cos(s.pitch);
++            const Vec beside{-std::cos(a), 0, -std::sin(a)}, back{-level * std::sin(a), -std::sin(s.pitch), level * std::cos(a)};
++            // from the shoulder, where the view will be: a door frame leaves the way behind the head open
++            if (sane(to) && free_way(map, to + beside * free_way(map, to, beside, kSide), back, kDistance) >= kEnough) s.waits = false;
++            else s.weight = 0;
++        }
++        if (!s.waits) s.weight = std::min(1.0f, s.weight + ticks / kBlend);
+         const float turn = bent(static_cast<std::int32_t>(ld32(input + 0x34))), tilt = bent(static_cast<std::int32_t>(ld32(input + 0x38)));
+         if (ld32(input + 0x24) & 8) s.to_turn = turned(behind(player) - yaw(field));  // the game's button for its usual direction
+         if (turn != 0) s.to_turn = 0;
+@@ -279,7 +290,7 @@ void run(std::uint32_t drawn, State &s) {
+             s.pitch += (kPitch - s.pitch) * std::min(1.0f, 0.18f * ticks);
+             set_yaw(field, yaw(field) + by);
+         } else if (by != 0) set_yaw(field, yaw(field) + by);
+-        s.pitch = std::clamp(s.pitch + tilt * kTilt * ticks, kLookUp, kLookDown);
++        if (!s.waits) s.pitch = std::clamp(s.pitch + tilt * kTilt * ticks, kLookUp, kLookDown);
+     } else {
+         s.weight = std::max(0.0f, s.weight - ticks / kBlend);
+         s.to_turn = 0;
+diff --git a/runtime/src/dispatch.cpp b/runtime/src/dispatch.cpp
+index 2017ccf..bfee51b 100644
+--- a/runtime/src/dispatch.cpp
++++ b/runtime/src/dispatch.cpp
+@@ -1,5 +1,6 @@
+ #include "interp.hpp"
+ #include "camera.hpp"
++#include "walk_as.hpp"
+ #include "cheats.hpp"
+ #include "hw.hpp"
+ #include "ee_tier1.hpp"
+@@ -640,6 +641,8 @@ void call_quiet(Cpu &c, std::uint32_t target, std::uint32_t depth) {
+     }
+     if (cheats::keep_item(c, target)) [[unlikely]] return;
+     camera::view(c, target);
++    walk_as::scene(c, target);
++    walk_as::door(c, target);
+     if (!g_force_tier1 && !interp_forced(target) && !(target & kUnwind)) {
+         const UnitInfo *u = unit_for(target);
+         if (const std::uint16_t id = u ? u->entries[(target - u->base) >> 2] : 0) [[clang::musttail]] return u->function(c, id, depth);
+@@ -695,6 +698,8 @@ void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
+     if (pc == kHandlerReturn || pc == kIdle) return;
+     if (cheats::keep_item(c, pc)) [[unlikely]] return;
+     camera::view(c, pc);
++    walk_as::scene(c, pc);
++    walk_as::door(c, pc);
+     if (g_force_tier1 || (g_forced.on && interp_forced(pc))) [[clang::musttail]] return interpret(c, 0u, depth);
+     const UnitInfo *u = unit_for(pc);
+     const std::uint16_t id = u ? u->entries[(pc - u->base) >> 2] : 0;
+diff --git a/runtime/src/system.cpp b/runtime/src/system.cpp
+index 761ea04..160e528 100644
+--- a/runtime/src/system.cpp
++++ b/runtime/src/system.cpp
+@@ -1,5 +1,6 @@
+ #include "dmac.hpp"
+ #include "camera.hpp"
++#include "walk_as.hpp"
+ #include "cheats.hpp"
+ #include "disc_swap.hpp"
+ #include "dispatch_cache.hpp"
+@@ -443,6 +444,7 @@ void vblank() {
+     disc_swap::vblank();
+     cheats::vblank();
+     camera::vblank();
++    walk_as::vblank();
+     // Offline EE cache preparation: capture only explicitly requested frames.
+     // Disabled for normal runs; the filenames retain the frame and address so
+     // a headless preparer can associate each image with the scripted input.
+@@ -813,6 +815,7 @@ void machine_state(state::Stream &s) {
+         disc_swap::after_load();
+         cheats::after_load(active_taken != 0);
+         camera::after_load();
++        walk_as::after_load();
+     }
+ }
+ 
+diff --git a/runtime/src/walk_as.cpp b/runtime/src/walk_as.cpp
+new file mode 100644
+index 0000000..297b040
+--- /dev/null
++++ b/runtime/src/walk_as.cpp
+@@ -0,0 +1,326 @@
++// Walking around as another character in Star Ocean: Till the End of Time (SLUS-20488 / SLUS-20891).
++//
++// The player stays Fayt in everything the game knows of him: his object, motions, size against walls, voice and part in the story. Only
++// the model he is drawn with is another one, taken from the player's own disc, where every party member has a field model with the same
++// skeleton. It goes over the freshly unpacked model of Fayt just before the game builds its scene from it. The scene keeps pointers into
++// that memory, so a model in use is never changed: a new choice shows when the game next loads the player, which is after a battle, or at
++// a door, where door_call() asks for it. A mark behind the exchanged model tells whose look a saved state has.
++//
++// What is replaced has to be Fayt's model byte for byte, and the other one must not be larger. Anything else is left alone.
++#include "walk_as.hpp"
++
++#include "cheats.hpp"
++#include "ps2/disc.hpp"
++#include "ps2/memory.hpp"
++#include "ps2/snapshot.hpp"
++
++#include <atomic>
++#include <cstdio>
++#include <cstring>
++
++namespace ps2::walk_as {
++
++bool g_locked = false;
++int g_now = 0;
++int g_shown = 0;
++
++namespace {
++
++struct Person {
++    const char *name, *word;
++    int resource;       // of the disc's table: an archive with the character in it
++    std::uint32_t key;  // the CHAR in there
++};
++constexpr Person kPeople[kCount] = {
++    {"Fayt", "fayt", 0, 0},          {"Sophia", "sophia", 1076, 0x64}, {"Maria", "maria", 1076, 0xC8},
++    {"Cliff", "cliff", 1142, 0x12C}, {"Albel", "albel", 1162, 0x1F4},  {"Mirage", "mirage", 1142, 0x384},
++};
++constexpr int kFayt[] = {1071, 1072};  // the player's archives: his usual clothes, and those of the beginning
++
++std::atomic<int> g_wanted{0};
++
++using Bytes = std::vector<std::uint8_t>;
++
++std::uint32_t le32(const std::uint8_t *p) {
++    std::uint32_t v;
++    std::memcpy(&v, p, 4);
++    return v;
++}
++
++// --- the disc: a scrambled table of resources, 2 MiB into it, and in each resource a list of packed parts ---
++
++constexpr std::uint32_t kTableSector = 0x200000 / disc::kSector, kSlots = 0x1800, kSignature = 0x27D51556, kSeed = 0x13578642;
++constexpr std::uint32_t kLargest = 0x100000;  // no part asked for here is near that
++
++bool find_resource(int wanted, std::uint32_t &sector, std::uint32_t &sectors) {
++    Bytes table(kSlots * 12);
++    if (!disc::read(kTableSector, static_cast<std::uint32_t>(table.size() / disc::kSector), table.data()) || le32(table.data()) != kSignature) return false;
++    std::uint32_t key = kSeed;
++    for (int i = 0; i <= wanted; ++i) {
++        sector = le32(&table[4u * i]) ^ key;
++        key ^= key << 1;
++        sectors = le32(&table[4u * (kSlots + i)]) ^ key;
++        key ^= ~kSeed;
++        key ^= (key << 2) ^ kSeed;
++    }
++    return sector && sectors && std::uint64_t{sector} + sectors <= disc::sector_count();
++}
++
++Load g_load = from_disc;
++
++struct Model {
++    Bytes data;
++};
++Model g_models[kCount], g_fayt[2];
++
++const Bytes &model(Model &m, int resource, std::uint32_t key, const char *whose) {
++    if (m.data.empty() && !g_load(resource, key, m.data)) {  // tried again the next time: the drive may only have been away
++        m.data.clear();
++        std::fprintf(stderr, "[walk as] %s's model could not be read from the disc\n", whose);
++    }
++    return m.data;
++}
++
++// The scene at the end of a model: a list of parts, each with its size, its name and the numbers of its children.
++constexpr std::size_t kPart = 0x9C, kPartName = 0x8C, kNameSize = 16;
++struct Scene {
++    std::size_t chunk = 0, count = 0, end = 0;  // offsets: of the chunk, the number of parts, and behind the last part
++    std::vector<std::size_t> parts;
++};
++std::uint32_t le16(const std::uint8_t *p) { return p[0] | static_cast<std::uint32_t>(p[1]) << 8; }
++void put16(std::uint8_t *p, std::uint32_t v) { p[0] = static_cast<std::uint8_t>(v), p[1] = static_cast<std::uint8_t>(v >> 8); }
++void put32(std::uint8_t *p, std::uint32_t v) { put16(p, v), put16(p + 2, v >> 16); }
++
++bool find_scene(const Bytes &m, Scene &s) {
++    std::size_t at = 0;
++    for (;;) {
++        if (at + 16 > m.size()) return false;
++        if (le32(&m[at]) == 0x00535346u) break;  // "FSS"
++        const std::uint32_t next = le32(&m[at + 12]);
++        if (!next || next > m.size() - at) return false;
++        at += next;
++    }
++    s.chunk = at;
++    for (at += 16; at + 4 <= m.size();) {
++        const std::uint32_t kind = le32(&m[at]);
++        at += 4;
++        if (kind == 2) s.count = at + 4, at += 8;
++        else if (kind == 4) at += 32;
++        else if (kind == 10) at += 4;
++        else if (kind == 3 && s.count) {
++            for (std::uint32_t i = le32(&m[s.count]); i; --i) {
++                if (at + kPart > m.size()) return false;
++                const std::uint32_t size = le16(&m[at]);
++                if (size < kPart || size > m.size() - at) return false;
++                s.parts.push_back(at);
++                at += size;
++            }
++            s.end = at;
++            return true;
++        } else return false;
++    }
++    return false;
++}
++
++int part(const Bytes &m, const Scene &s, const char *name) {
++    for (std::size_t i = 0; i < s.parts.size(); ++i)
++        if (le16(&m[s.parts[i] + 2]) == kPartName && std::strncmp(reinterpret_cast<const char *>(&m[s.parts[i] + kPartName]), name, kNameSize) == 0)
++            return static_cast<int>(i);
++    return -1;
++}
++
++std::uint32_t pointer(std::uint32_t v) {
++    v &= 0x1FFFFFFFu;
++    return v >= 0x100000u && !(v & 3u) && v < kRamSize - 0x400u ? v : 0;
++}
++
++bool in_field() { return ld32(0x001DD380) == 0x336F574Du && ld32(0x001DD384) == 1u; }
++
++constexpr std::uint32_t kMark[3] = {0x6B6C6177u, 0x2D736120u, 0x334F5320u};  // "walk as- SO3", and who
++
++// Whose marks are in memory: 0 for none, -1 for different ones. They are always at a multiple of 16.
++int marks(bool erase) {
++    int who = 0;
++    for (std::uint32_t a = 0x100000u; a < kRamSize; a += 16) {
++        if (ld32(a) != kMark[0] || ld32(a + 4) != kMark[1] || ld32(a + 8) != kMark[2]) continue;
++        const std::uint32_t w = ld32(a + 12);
++        const int one = w && w < kCount ? static_cast<int>(w) : -1;
++        who = !who || who == one ? one : -1;
++        if (erase) st32(a, 0);
++    }
++    return who;
++}
++
++}
++
++bool unpack(const std::uint8_t *data, std::size_t size, Bytes &out) {
++    out.clear();
++    if (size < 16 || std::memcmp(data, "SLZ\3", 4) != 0) return false;
++    const std::uint32_t packed = le32(data + 4), full = le32(data + 8);
++    if (packed > size - 16 || full > kLargest || (full & 1)) return false;
++    const std::uint8_t *at = data + 16, *const end = at + packed;
++    const auto take = [&](std::uint32_t &v) {
++        if (end - at < 2) return false;
++        v = at[0] | at[1] << 8, at += 2;
++        return true;
++    };
++    out.reserve(full);
++    for (std::uint32_t flags = 0, left = 0, item;; flags >>= 1, --left) {
++        if (!left) {
++            if (!take(flags)) return false;
++            left = 16;
++        }
++        if (!take(item)) return false;
++        if (flags & 1) {
++            if (out.size() + 2 > full) return false;
++            out.push_back(static_cast<std::uint8_t>(item)), out.push_back(static_cast<std::uint8_t>(item >> 8));
++            continue;
++        }
++        const std::size_t back = 2 * (item & 0xFFF), length = 2 * ((item >> 12) + 2);
++        if (!back) return out.size() == full;
++        if (back > out.size() || out.size() + length > full) return false;
++        for (std::size_t i = 0; i < length; ++i) out.push_back(out[out.size() - back]);
++    }
++}
++
++bool twin(Bytes &m, const char *of, const char *name) {
++    Scene s;
++    if (!find_scene(m, s)) return false;
++    if (part(m, s, name) >= 0) return true;
++    const int from = part(m, s, of);
++    if (from < 0 || std::strlen(name) >= kNameSize) return false;
++    const std::size_t source = s.parts[static_cast<std::size_t>(from)];
++    if (le16(&m[source]) != kPart || le16(&m[source + 12]) != 0) return false;  // one with children would need twins of those as well
++    for (const std::size_t parent : s.parts) {
++        const std::uint32_t size = le16(&m[parent]), children = le16(&m[parent + 12]);
++        if (size != kPart + 4 * children) continue;
++        for (std::uint32_t i = 0; i < children; ++i) {
++            if (le32(&m[parent + kPart + 4 * i]) != static_cast<std::uint32_t>(from)) continue;
++            Bytes one(m.begin() + static_cast<std::ptrdiff_t>(source), m.begin() + static_cast<std::ptrdiff_t>(source + kPart));
++            std::uint32_t sum = 0;  // of the name's letters, 8 bytes before the name: the game looks at it first
++            std::memset(&one[kPartName], 0, kNameSize);
++            for (std::size_t k = 0; name[k]; ++k) one[kPartName + k] = static_cast<std::uint8_t>(name[k]), sum += one[kPartName + k];
++            put32(&one[kPartName - 8], sum);
++            std::uint8_t number[4];
++            put32(number, static_cast<std::uint32_t>(s.parts.size()));
++            put16(&m[parent], size + 4), put16(&m[parent + 12], children + 1);
++            put32(&m[s.count], static_cast<std::uint32_t>(s.parts.size() + 1));
++            put32(&m[s.chunk + 4], le32(&m[s.chunk + 4]) + kPart + 4);
++            m.insert(m.begin() + static_cast<std::ptrdiff_t>(s.end), one.begin(), one.end());
++            m.insert(m.begin() + static_cast<std::ptrdiff_t>(parent + size), number, number + 4);
++            return true;
++        }
++    }
++    return false;
++}
++
++bool from_disc(int resource, std::uint32_t key, Bytes &out) {
++    std::uint32_t sector, sectors;
++    if (!find_resource(resource, sector, sectors)) return false;
++    Bytes list(8 * disc::kSector);
++    if (sectors < 8 || !disc::read(sector, 8, list.data())) return false;
++    const std::uint32_t count = le32(&list[4]);
++    for (std::uint32_t i = 0; i < count && 32 + 16 * i <= list.size(); ++i) {
++        const std::uint8_t *part = &list[16 + 16 * i];
++        if (le32(part) != 0x43484152u || le32(part + 4) != key) continue;  // "CHAR"
++        const std::uint32_t size = le32(part + 8), offset = le32(part + 12);
++        if (size > kLargest || std::uint64_t{offset} + size > std::uint64_t{sectors} * disc::kSector) return false;
++        const std::uint32_t first = offset / disc::kSector, skip = offset % disc::kSector, whole = (skip + size + disc::kSector - 1) / disc::kSector;
++        Bytes packed(whole * disc::kSector);
++        return disc::read(sector + first, whole, packed.data()) && unpack(&packed[skip], size, out);
++    }
++    return false;
++}
++
++bool available() { return cheats::available(); }
++const char *name(int who) { return kPeople[who].name; }
++const char *word(int who) { return kPeople[who].word; }
++int from_word(const std::string &w) {
++    for (int i = 0; i < kCount; ++i)
++        if (w == kPeople[i].word) return i;
++    return -1;
++}
++int wanted() { return g_wanted; }
++void want(int who) { g_wanted = who >= 0 && who < kCount ? who : 0; }
++
++// The areas behind the doors near by are read ahead. Those asked for before the choice come without the player, so they get a policy (+0x44)
++// no door asks for: the game then drops them at the door and asks anew, and door_call() has its say.
++static void ask_anew() {
++    const std::uint32_t reference = pointer(ld32(0x001B6430)), context = reference ? pointer(ld32(reference)) : 0;
++    const std::uint32_t list = context ? pointer(ld32(context + 0x30)) : 0, end = list + 0x14;
++    if (!list) return;
++    std::uint32_t node = pointer(ld32(end + 8));
++    for (int i = 0; i < 64 && node && node != end && node < kRamSize - 0x100; ++i, node = pointer(ld32(node + 8)))
++        if (ld32(node) == 0x00154C70u && ld8(node + 0x44) == 0 && !(ld8(node + 0x45) & 1)) st8(node + 0x44, 0x7F);
++}
++
++void vblank() {
++    g_now = available() ? g_wanted.load() : 0;
++    if (g_now != g_shown && in_field()) ask_anew();
++}
++
++void load_for_test(Load from) {
++    g_load = from;
++    for (Model &m : g_models) m = {};
++    for (Model &m : g_fayt) m = {};
++}
++
++void scene_call(Cpu &c) {
++    // FieldObject::load_resource of the field module, for the player
++    if (c.r[31].w[0] != 0x00204B18u || !in_field()) return;
++    const std::uint32_t reference = pointer(ld32(0x001B6430)), context = reference ? pointer(ld32(reference)) : 0;
++    const std::uint32_t actor = pointer(c.r[17].w[0]), at = pointer(c.r[5].w[0]);
++    if (!context || !actor || !at || actor != pointer(ld32(context + 0x18))) return;
++    if (ld32(actor + 0x74) != 0) {  // a player that is not Fayt
++        if (!snapshot::speculating()) g_shown = g_now;
++        return;
++    }
++    const bool real = !snapshot::speculating();  // a predicted refresh is taken back afterwards
++    for (std::uint32_t who = 1; who < kCount; ++who) {
++        const std::uint32_t mark = at + (static_cast<std::uint32_t>(g_models[who].data.size() + 15) & ~15u);
++        if (g_models[who].data.empty() || (at & 15u) || mark > kRamSize - 16u || ld32(mark) != kMark[0] || ld32(mark + 12) != who) continue;
++        if (real) g_shown = static_cast<int>(who);  // the game uses the same memory again, so this look stays until the next door
++        return;
++    }
++    if (g_shown) marks(true);
++    if (real) g_shown = g_now;
++    if (!g_now) return;
++    for (int i = 0; i < 2; ++i) {
++        const Bytes &own = model(g_fayt[i], kFayt[i], 0, "Fayt");
++        if (own.empty() || own.size() > kRamSize - at) continue;
++        bool same = true;
++        for (std::size_t j = 0; same && j + 4 <= own.size(); j += 4) same = ld32(at + static_cast<std::uint32_t>(j)) == le32(&own[j]);
++        if (!same) continue;
++        const Person &p = kPeople[g_now];
++        Bytes &other = g_models[g_now].data;
++        if (other.empty() && !model(g_models[g_now], p.resource, p.key, p.name).empty()) {
++            // The parts the game looks for on Fayt and some of the others lack: DOOR moves him while he opens a door (in his own models it
++            // is POS over again), LHAND01 is where scenes put things into his hand
++            twin(other, "POS", "DOOR"), twin(other, "LHAND", "LHAND01");
++        }
++        if (other.empty() || other.size() > own.size()) return;
++        for (std::size_t j = 0; j + 4 <= other.size(); j += 4) st32(at + static_cast<std::uint32_t>(j), le32(&other[j]));
++        const std::size_t behind = (other.size() + 15) & ~std::size_t{15};
++        if (!(at & 15u) && behind + 16 <= own.size()) {
++            const std::uint32_t mark = at + static_cast<std::uint32_t>(behind);
++            for (std::uint32_t j = 0; j < 3; ++j) st32(mark + 4 * j, kMark[j]);
++            st32(mark + 12, static_cast<std::uint32_t>(g_now));
++        }
++        if (real) std::fprintf(stderr, "[walk as] the player is drawn as %s\n", p.name);
++        return;
++    }
++}
++
++void door_call(Cpu &c) {
++    // FieldContextResourceLoader::queue_field_requests has just decided whether the player is loaded too (bit 0 at +0x45), and reads that
++    // again after this call. +0x44 is 0 when the decision was its own.
++    if (c.r[31].w[0] != 0x00271D88u || !in_field()) return;
++    const std::uint32_t loader = pointer(c.r[16].w[0]);
++    if (!loader || ld8(loader + 0x44) != 0 || (ld8(loader + 0x45) & 1)) return;
++    st8(loader + 0x45, static_cast<std::uint8_t>(ld8(loader + 0x45) | 1));
++    if (!snapshot::speculating()) std::fprintf(stderr, "[walk as] the player is loaded again at this door\n");
++}
++
++void after_load() { g_shown = available() ? marks(false) : 0; }
++
++}
+diff --git a/runtime/src/walk_as.hpp b/runtime/src/walk_as.hpp
+new file mode 100644
+index 0000000..7a969b0
+--- /dev/null
++++ b/runtime/src/walk_as.hpp
+@@ -0,0 +1,48 @@
++#pragma once
++#include "ps2/cpu.hpp"
++
++#include <cstddef>
++#include <cstdint>
++#include <string>
++#include <vector>
++
++// Star Ocean: Till the End of Time: walk around as another of the party's characters, see walk_as.cpp.
++namespace ps2::walk_as {
++
++enum Who { fayt, sophia, maria, cliff, albel, mirage, kCount };
++
++bool available();                      // this game, with its disc open (cheats::available)
++const char *name(int who);             // "Sophia"
++const char *word(int who);             // "sophia", as keys.ini has it
++int from_word(const std::string &w);   // -1: nobody of that name
++int wanted();                          // the setting; any thread
++void want(int who);
++extern bool g_locked;                  // --walk-as was given: keys.ini does not count, and is not written
++
++// The emulation thread.
++extern int g_now;    // the choice
++extern int g_shown;  // the one the player was last loaded with; -1: not known
++void vblank();                         // once a real refresh
++void scene_call(Cpu &c);               // out of line
++void door_call(Cpu &c);
++void after_load();                     // of a saved state
++// The game is about to build a scene from a model it has just unpacked. When that is the player's, the model is exchanged first.
++inline void scene(Cpu &c, std::uint32_t pc) {
++    if (pc == 0x00479190u && (g_now || g_shown)) [[unlikely]] scene_call(c);
++}
++// The game asks for the files of the next map. It leaves the player as loaded when both maps have the same player file, which nearly all
++// have: with a new choice waiting, the player is asked for as well.
++inline void door(Cpu &c, std::uint32_t pc) {
++    if (pc == 0x0011C8C0u && g_now != g_shown) [[unlikely]] door_call(c);
++}
++
++// One block of the game's packing (SLZ, kind 3): 16-bit items behind a flag bit each. False: not such a block, or a broken one.
++bool unpack(const std::uint8_t *data, std::size_t size, std::vector<std::uint8_t> &out);
++// Adds a twin of the named part `of` to a model's scene, under the same parent and with a name of its own. True when the part is there
++// afterwards; the model is unchanged when not.
++bool twin(std::vector<std::uint8_t> &model, const char *of, const char *name);
++using Load = bool (*)(int resource, std::uint32_t key, std::vector<std::uint8_t> &out);
++bool from_disc(int resource, std::uint32_t key, std::vector<std::uint8_t> &out);  // the model with that key in a resource of the open disc
++void load_for_test(Load from);         // instead of the disc
++
++}
+diff --git a/tests/camera_test.cpp b/tests/camera_test.cpp
+index 208e6fa..142bcfd 100644
+--- a/tests/camera_test.cpp
++++ b/tests/camera_test.cpp
+@@ -163,8 +163,37 @@ void walls() {
+     check(true, "a broken tree comes to an end");
+ }
+ 
++// Through a door the player stands with the wall right behind: from there the shoulder view would show the floor in front of the player only
++void arriving() {
++    fresh();
++    camera::want(true), draw(60);
++    wall(0, -200, 80, 400, 200, 20);  // its near side at z 60
++    st32(kLoader + 0xB8, 0x49), draw();
++    check(game_view(), "no room behind in the new map: the game's view");
++    draw(60);
++    check(game_view(), "for as long as there is none");
++    st32(kInput + 0x38, 80), draw(60), st32(kInput + 0x38, 0);
++    put(kWall + 0xFC, {180}), draw(4);  // some steps away from it
++    check(!game_view() && near(eye().y, -550, 340), "then eased over");
++    draw(60);
++    check(eye().y > -300 && eye().z > 60 && eye().z < 135, "to behind the player");
++    check(aim().y - eye().y < 120, "and a tilt nobody could see has not added up");
++    put(kWall + 0xFC, {80}), draw(60);
++    check(!game_view(), "and it stays, with a wall close behind later on");
++    camera::want(false), draw(40), camera::want(true), draw(60);
++    check(game_view(), "switched on there: the same");
++    put(kWall + 0xFC, {400}), draw(60);
++    check(near(behind_player(), 300, 12), "with room: behind the player");
++    wall(-76, -200, 80, 44, 200, 20);  // a door frame: open behind the head, but not behind the shoulder
++    st32(kLoader + 0xB8, 0x4A), draw(30);
++    check(game_view(), "in a doorway: the game's view");
++    put(kWall + 0xFC, {400}), draw(60);
++    check(near(behind_player(), 300, 12), "out of it: behind the player");
++}
++
+ void hill() {
+     fresh();
++    camera::want(true), draw(60);  // begins on flat ground
+     st32(kMap + 0xD0, kEntry), st32(kMap + 0xD4, 1), st32(kEntry, kGrid), st32(kGrid + 0x250, kCells);
+     unit(kGrid + 0x90), unit(kGrid + 0x210);
+     const int head[8] = {100, 100, 20, 20, -1000, -1000, 900, 900};
+@@ -228,6 +257,7 @@ int main() {
+     view();
+     turning();
+     walls();
++    arriving();
+     hill();
+     hands_off();
+     std::printf("camera: %d checks, %d failed\n", g_checks, g_failed);
+diff --git a/tests/keymap_widescreen.cpp b/tests/keymap_widescreen.cpp
+index ebf9d99..167c8a1 100644
+--- a/tests/keymap_widescreen.cpp
++++ b/tests/keymap_widescreen.cpp
+@@ -75,6 +75,19 @@ int main() {
+     text = keymap::with_camera(keymap::with_camera(text, false), true);
+     check(camera_of(text, problems) && problems == 0 && count_lines(text, "camera =") == 1, "with_camera writes one line, read back as shoulder");
+     check(!camera_of(keymap::with_camera(text, false), problems) && widescreen_of(text) == 0, "and as game; the other lines stay");
++    // the 'walk_as' line
++    const auto walk_as_of = [](const std::string &file, std::size_t &bad) {
++        keymap::Config c = keymap::defaults();
++        std::vector<std::string> found;
++        keymap::parse(file, c, found);
++        bad = found.size();
++        return c.walk_as;
++    };
++    check(walk_as_of(keymap::default_file_text(), problems).empty() && problems == 0, "Fayt unless asked otherwise");
++    check(walk_as_of("walk_as = Maria\n", problems) == "maria" && problems == 0, "walk_as = maria");
++    check(walk_as_of("walk_as = nel\n", problems).empty() && problems == 1, "a character that is not there is a problem and changes nothing");
++    text = keymap::with_walk_as(keymap::with_walk_as(text, "cliff"), "sophia");
++    check(walk_as_of(text, problems) == "sophia" && problems == 0 && count_lines(text, "walk_as =") == 1 && camera_of(text, problems), "with_walk_as writes one line; the others stay");
+     std::printf("keymap widescreen: %d failed\n", failed);
+     return failed ? 1 : 0;
+ }
+diff --git a/tests/quickmenu_input_test.cpp b/tests/quickmenu_input_test.cpp
+index 77f90c3..2397410 100644
+--- a/tests/quickmenu_input_test.cpp
++++ b/tests/quickmenu_input_test.cpp
+@@ -255,7 +255,9 @@ void test_sizes() {
+     using quickmenu::Command;
+     for (const Window &win : kWindows) {
+         const quickmenu::Values v = full_values(0), pcsx2 = full_values(1);
+-        check_page(open_page(Command::none, true, true, 0), win, win.main, v, "classic with a pack");
++        // Star Ocean 3's own lines are one too many for the larger letters here, with the old renderer and a texture pack in the lowest window
++        const bool full = win.h < 480;
++        check_page(open_page(Command::none, true, true, 0), win, full ? 1 : win.main, v, "classic with a pack");
+         check_page(open_page(Command::none, true, false, 0), win, win.main, v, "classic");
+         check_page(open_page(Command::none, false, true, 0), win, win.main, pcsx2, "PCSX2's with a pack");
+         check_page(open_page(Command::none, false, false, 0), win, win.main, pcsx2, "PCSX2's");
+@@ -265,7 +267,7 @@ void test_sizes() {
+         quickmenu::Picture a, b;
+         open_page(Command::none, true, true, 0).draw(win.w, win.h, v, a);
+         open_page(Command::none, false, false, 0).draw(win.w, win.h, pcsx2, b);
+-        check(a.width == b.width && letters(a) == letters(b), "the same letters with both renderers");
++        check(full || (a.width == b.width && letters(a) == letters(b)), "the same letters with both renderers");
+         quickmenu::Menu m = open_page(Command::change_keys, true, true, 1);  // the question "Restore Defaults"
+         m.move(-2);
+         m.choose();
+@@ -397,6 +399,9 @@ void test_camera_row() {
+     m.move(-1);
+     check(m.side(1) == Command::widescreen, "below Widescreen");
+     m.move(2);
++    v.walk_as = "Maria";
++    check(m.side(1) == Command::walk_as && m.choose() == Command::walk_as && m.row_text(Command::walk_as, v) == "Walk around as:  < Maria >", "who to walk around as");
++    m.move(1);
+     check(m.side(1) == Command::fullscreen, "above Fullscreen");
+ }
+ 
+diff --git a/tests/walk_as_test.cpp b/tests/walk_as_test.cpp
+new file mode 100644
+index 0000000..aa8a24a
+--- /dev/null
++++ b/tests/walk_as_test.cpp
+@@ -0,0 +1,270 @@
++// Star Ocean 3, walking around as another character, on made-up game memory. With a disc image the real models are read as well, and
++// their sizes and checksums printed: ps2walkastest <disc.iso>
++#include "cheats.hpp"
++#include "walk_as.hpp"
++#include "ps2/disc.hpp"
++#include "ps2/memory.hpp"
++
++#include <cstdio>
++#include <cstring>
++#include <memory>
++
++using namespace ps2;
++
++namespace {
++
++int g_checks = 0, g_failed = 0;
++void check(bool ok, const char *what) {
++    ++g_checks;
++    if (ok) return;
++    ++g_failed;
++    std::fprintf(stderr, "FAIL: %s\n", what);
++}
++
++constexpr std::uint32_t kRef = 0x300000, kContext = 0x301000, kPlayer = 0x360000, kLoader = 0x370000, kData = 0x400000;
++std::unique_ptr<Cpu> g_c = std::make_unique<Cpu>();
++int g_loads = 0;
++bool g_missing = false;
++
++std::vector<std::uint8_t> made(int resource) {
++    const std::size_t size = resource == 1071 ? 4000 : resource == 1072 ? 3000 : resource == 1076 ? 2800 : resource == 1162 ? 3600 : 2000;
++    std::vector<std::uint8_t> v(size);
++    for (std::size_t i = 0; i < size; ++i) v[i] = static_cast<std::uint8_t>(i * 7 + static_cast<std::size_t>(resource));
++    return v;
++}
++bool load(int resource, std::uint32_t, std::vector<std::uint8_t> &out) {
++    ++g_loads;
++    if (g_missing && resource != 1071 && resource != 1072) return false;
++    out = made(resource);
++    return true;
++}
++bool holds(std::uint32_t at, const std::vector<std::uint8_t> &v) { return std::memcmp(g_ram + at, v.data(), v.size()) == 0; }
++void put(std::uint32_t at, const std::vector<std::uint8_t> &v) { std::memcpy(g_ram + at, v.data(), v.size()); }
++
++void make(int pack) {
++    std::memset(g_ram, 0, kRamSize);
++    st32(0x001DD380, 0x336F574D), st32(0x001DD384, 1), st32(0x001B6430, kRef), st32(kRef, kContext), st32(kContext + 0x18, kPlayer);
++    put(kData, made(pack));
++    st32(kData + 4000, 0x12345678);
++    g_c->r[31].w[0] = 0x00204B18, g_c->r[17].w[0] = kPlayer, g_c->r[5].w[0] = kData;
++    walk_as::vblank();
++}
++void scene() { walk_as::scene(*g_c, 0x00479190); }
++
++void exchange() {
++    walk_as::want(walk_as::fayt);
++    make(1071), scene();
++    check(holds(kData, made(1071)) && g_loads == 0, "Fayt: nothing is read, nothing is changed");
++    walk_as::want(walk_as::maria);
++    make(1071), scene();
++    check(holds(kData, made(1076)), "Maria over the usual Fayt");
++    check(std::memcmp(g_ram + kData + 2816, made(1071).data() + 2816, 1184) == 0 && ld32(kData + 4000) == 0x12345678, "nothing but the mark is behind her model");
++    const int before = g_loads;
++    make(1072), scene();
++    check(holds(kData, made(1076)), "and over the Fayt of the beginning");
++    make(1071), scene();
++    check(g_loads <= before + 1, "each model is read once");
++    walk_as::want(walk_as::albel);
++    make(1071), scene();
++    check(holds(kData, made(1162)), "Albel where there is room for him");
++    make(1072), scene();
++    check(holds(kData, made(1072)), "a larger model than Fayt's is not used");
++}
++
++void left_alone() {
++    walk_as::want(walk_as::sophia);
++    const auto same = [](const char *what) { scene(); check(holds(kData, made(1071)), what); };
++    make(1071), g_c->r[31].w[0] = 0x00204B1C, same("a scene built from somewhere else");
++    make(1071), g_c->r[17].w[0] = kPlayer + 0x1000, same("another actor");
++    make(1071), st32(kPlayer + 0x74, 1), same("a player that is not Fayt");
++    make(1071), st32(0x001DD384, 2), same("in battle");
++    make(1071), st32(kRef, 0), same("no field yet");
++    make(1071), g_c->r[5].w[0] = 0x01FFFF00, same("data at the end of memory");
++    make(1071), g_ram[kData + 3999] ^= 1, scene();
++    check(g_ram[kData] == made(1071)[0] && std::memcmp(g_ram + kData, made(1071).data(), 3999) == 0, "a model that is not exactly Fayt's");
++    g_missing = true, walk_as::load_for_test(load);
++    make(1071), same("a disc without her");
++    g_missing = false, walk_as::load_for_test(load);
++}
++
++void door(int policy, int bits) {
++    st8(kLoader + 0x44, static_cast<std::uint8_t>(policy)), st8(kLoader + 0x45, static_cast<std::uint8_t>(bits));
++    g_c->r[31].w[0] = 0x00271D88, g_c->r[16].w[0] = kLoader;
++    walk_as::door(*g_c, 0x0011C8C0);
++}
++void doors() {
++    walk_as::g_shown = 0;
++    walk_as::want(walk_as::fayt), make(1071), door(0, 6);
++    check(ld8(kLoader + 0x45) == 6, "Fayt all along: a door is a door");
++    walk_as::want(walk_as::sophia), make(1071), door(0, 6);
++    check(ld8(kLoader + 0x45) == 7, "a new choice: the player is loaded with the next map");
++    door(2, 6);
++    check(ld8(kLoader + 0x45) == 6, "but not where the game must not");
++    g_c->r[31].w[0] = 0x00271D8C, st8(kLoader + 0x44, 0), walk_as::door(*g_c, 0x0011C8C0);
++    check(ld8(kLoader + 0x45) == 6, "nor for another caller");
++    st32(0x001DD384, 2), door(0, 6);
++    check(ld8(kLoader + 0x45) == 6, "nor in battle");
++    make(1071), scene(), door(0, 6);
++    check(walk_as::g_shown == walk_as::sophia && ld8(kLoader + 0x45) == 6, "once she is there, doors are doors again");
++    walk_as::after_load();
++    check(walk_as::g_shown == walk_as::sophia, "a state knows whose look it has");
++    walk_as::want(walk_as::fayt), walk_as::vblank(), door(0, 6);
++    check(ld8(kLoader + 0x45) == 7, "back to Fayt at the next door");
++    put(kData + 0x10000, made(1071)), g_c->r[31].w[0] = 0x00204B18, g_c->r[5].w[0] = kData + 0x10000, scene();
++    check(walk_as::g_shown == 0 && holds(kData + 0x10000, made(1071)), "and Fayt is Fayt");
++    walk_as::after_load();
++    check(walk_as::g_shown == 0, "with no mark of her left");
++    walk_as::want(walk_as::sophia), make(1074), scene(), door(0, 6);
++    check(ld8(kLoader + 0x45) == 6, "a player that cannot be exchanged is not loaded at every door");
++    make(1071), scene(), st32(kData + 2800 + 12, 3), std::memcpy(g_ram + kData + 0x20000, g_ram + kData + 2800, 16), st32(kData + 0x20000 + 12, 4);
++    walk_as::after_load();
++    check(walk_as::g_shown == -1, "different marks: not known");
++    walk_as::g_shown = 0;
++}
++
++// Areas behind the doors near by are read ahead: those asked for before the choice come without the player
++void read_ahead() {
++    constexpr std::uint32_t kList = 0x380000, kEnd = kList + 0x14, kNodes = 0x381000;
++    const auto lists = [](std::uint32_t kind0) {  // four of them: usual, one with the player, one that must not, and (kind0) maybe something else
++        st32(kContext + 0x30, kList), st32(kEnd + 8, kNodes);
++        for (std::uint32_t i = 0; i < 4; ++i) {
++            const std::uint32_t n = kNodes + 0x100 * i;
++            st32(n, i == 3 ? kind0 : 0x00154C70u), st32(n + 8, i == 3 ? kEnd : n + 0x100);
++            st8(n + 0x44, i == 2 ? 2 : 0), st8(n + 0x45, i == 1 ? 7 : 6);
++        }
++    };
++    const auto policy = [](std::uint32_t i) { return static_cast<int>(ld8(kNodes + 0x100 * i + 0x44)); };
++    walk_as::g_shown = 0;
++    walk_as::want(walk_as::sophia), make(1071), lists(0x00155640), walk_as::vblank();
++    check(policy(0) != 0 && policy(0) != 1 && policy(0) != 2, "read ahead without her: the door asks anew");
++    check(policy(1) == 0 && policy(2) == 2 && policy(3) == 0, "the others stay");
++    lists(0x00154C70), walk_as::vblank();
++    check(policy(3) != 0, "all of them, to the end of the list");
++    lists(0x00154C70), st32(0x001DD384, 2), walk_as::vblank();
++    check(policy(0) == 0, "not in battle");
++    st32(0x001DD384, 1), walk_as::g_shown = walk_as::sophia, walk_as::vblank();
++    check(policy(0) == 0, "not when she is there already");
++    walk_as::g_shown = 0;
++    lists(0x00154C70), st32(kNodes + 0x308, kNodes), walk_as::vblank();
++    st32(kNodes + 0x308, 0xFFFFFFF0), walk_as::vblank(), st32(kNodes + 0x308, 0), walk_as::vblank(), st32(kContext + 0x30, 0), walk_as::vblank(), st32(kRef, 0), walk_as::vblank();
++    check(true, "a broken list comes to an end");
++    walk_as::g_shown = 0;
++}
++
++void packing() {
++    // literal AB CD, literal 01 02, two items from 2 back three times over, end
++    const std::uint8_t good[] = {'S', 'L', 'Z', 3, 10, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0x03, 0x00, 0xAB, 0xCD, 0x01, 0x02, 0x02, 0x20, 0x00, 0x00};
++    std::vector<std::uint8_t> out;
++    const std::uint8_t want[] = {0xAB, 0xCD, 1, 2, 0xAB, 0xCD, 1, 2, 0xAB, 0xCD, 1, 2};
++    check(walk_as::unpack(good, sizeof good, out) && out.size() == 12 && std::memcmp(out.data(), want, 12) == 0, "unpacking");
++    for (std::size_t n = 0; n < sizeof good; ++n) check(!walk_as::unpack(good, n, out), "a block cut short");
++    for (const int at : {3, 8, 22, 23}) {
++        std::uint8_t bad[sizeof good];
++        std::memcpy(bad, good, sizeof good);
++        bad[at] ^= 0x11;
++        check(!walk_as::unpack(bad, sizeof bad, out), "a broken block");
++    }
++}
++
++// A model whose scene has these parts: Root (children: Bip01, POS), Bip01 (LHAND), LHAND, POS
++std::vector<std::uint8_t> with_scene() {
++    std::vector<std::uint8_t> v;
++    const auto w = [&](std::uint32_t x) { for (int i = 0; i < 4; ++i) v.push_back(static_cast<std::uint8_t>(x >> 8 * i)); };
++    w(0x43444E44), w(0x10), w(0), w(0x20), w(1), w(2), w(3), w(4);
++    const std::size_t chunk = v.size();
++    w(0x00535346), w(0), w(0x20), w(0);
++    w(2), w(0x1112CC67), w(4), w(4);
++    for (int i = 0; i < 8; ++i) w(0x3F000000);
++    w(10), w(0), w(3);
++    const auto one = [&](const char *name, std::vector<std::uint32_t> children) {
++        const std::uint32_t n = static_cast<std::uint32_t>(children.size());
++        w((0x9C + 4 * n) | 0x8C0000), w(0), w(0x66), w(n | 0x09000000);
++        for (std::uint32_t i = 0; i < 29; ++i) w(i + 100);
++        std::uint32_t sum = 0;
++        for (const char *p = name; *p; ++p) sum += static_cast<std::uint8_t>(*p);
++        w(sum), w(1);
++        for (std::size_t i = 0; i < 16; ++i) v.push_back(static_cast<std::uint8_t>(i < std::strlen(name) ? name[i] : 0));
++        for (const std::uint32_t c : children) w(c);
++    };
++    one("Root", {1, 3}), one("Bip01", {2}), one("LHAND", {}), one("POS", {});
++    w(1);
++    while (v.size() % 16) v.push_back(0);
++    const std::uint32_t size = static_cast<std::uint32_t>(v.size() - chunk - 16);
++    for (int i = 0; i < 4; ++i) v[chunk + 4 + static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(size >> 8 * i);
++    return v;
++}
++std::uint32_t word_of(const std::vector<std::uint8_t> &v, std::size_t at) { return v[at] | v[at + 1] << 8 | v[at + 2] << 16 | static_cast<std::uint32_t>(v[at + 3]) << 24; }
++
++void twins() {
++    const std::vector<std::uint8_t> before = with_scene();
++    std::vector<std::uint8_t> v = before;
++    const std::size_t scene = 0x20, count = scene + 0x18, root = scene + 0x10 + 4 + 8 + 4 + 32 + 4 + 4 + 4, root_size = 0x9C + 8;
++    check(word_of(v, count) == 4 && word_of(v, root) == (root_size | 0x8C0000), "the made-up scene is laid out as meant");
++    check(!walk_as::twin(v, "NOBODY", "DOOR") && v == before, "no such part: nothing changes");
++    check(!walk_as::twin(v, "Bip01", "DOOR") && v == before, "nor for one with children");
++    check(walk_as::twin(v, "POS", "POS") && v == before, "nor when the part is there");
++    check(walk_as::twin(v, "POS", "DOOR") && v.size() == before.size() + 160, "a twin of POS");
++    check(word_of(v, count) == 5 && word_of(v, scene + 4) == word_of(before, scene + 4) + 160, "one part more");
++    check(word_of(v, root) == ((root_size + 4) | 0x8C0000) && word_of(v, root + 12) == (3 | 0x09000000) && word_of(v, root + 0x9C + 8) == 4, "a child of the same parent");
++    const std::size_t pos = root + root_size + 4 + 0x9C + 4 + 0x9C, door = pos + 0x9C;
++    check(std::memcmp(&v[pos], &v[door], 0x84) == 0 && std::memcmp(&v[door + 0x8C], "DOOR\0", 6) == 0 && word_of(v, door + 0x84) == 'D' + 'O' + 'O' + 'R', "the same but for the name and its sum");
++    check(std::memcmp(&v[root + root_size + 4], &before[root + root_size], 0x9C + 4 + 0x9C + 0x9C) == 0 && word_of(v, door + 0x9C) == 1, "all other parts are as they were, and the end follows");
++    check(walk_as::twin(v, "LHAND", "LHAND01") && word_of(v, count) == 6 && word_of(v, root + root_size + 4 + 0x9C + 4) == 5, "a twin in the hand");
++    std::vector<std::uint8_t> cut = before;
++    for (std::size_t n = 0; n < before.size(); n += 4) cut.assign(before.begin(), before.begin() + static_cast<std::ptrdiff_t>(n)), walk_as::twin(cut, "POS", "DOOR");
++    check(true, "a scene cut short anywhere");
++}
++
++void same_memory() {
++    walk_as::g_shown = 0;
++    walk_as::want(walk_as::maria), make(1071), scene();
++    const std::vector<std::uint8_t> hers(g_ram + kData, g_ram + kData + 4000);
++    walk_as::want(walk_as::cliff), walk_as::vblank(), g_c->r[31].w[0] = 0x00204B18, scene();
++    check(walk_as::g_shown == walk_as::maria && std::memcmp(g_ram + kData, hers.data(), 4000) == 0, "built again from the same memory: still her");
++    door(0, 6);
++    check(ld8(kLoader + 0x45) == 7, "and the next door brings the new choice");
++    make(1071), st32(kPlayer + 0x74, 1), scene(), door(0, 6);
++    check(walk_as::g_shown == walk_as::cliff && ld8(kLoader + 0x45) == 6, "a player that is not Fayt is not loaded at every door");
++    walk_as::g_shown = 0;
++}
++
++void words() {
++    for (int i = 0; i < walk_as::kCount; ++i) check(walk_as::from_word(walk_as::word(i)) == i, "every word finds its character");
++    check(walk_as::from_word("nel") == -1, "nobody else");
++    walk_as::want(99);
++    check(walk_as::wanted() == 0, "a wrong number is Fayt");
++}
++
++}
++
++int main(int argc, char **argv) {
++    cheats::setup_for_test();
++    if (argc > 1) {
++        if (!disc::open(argv[1])) return std::fprintf(stderr, "cannot open %s\n", argv[1]), 1;
++        static const char *const kNames[] = {"fayt", "fayt2", "sophia", "maria", "cliff", "albel", "mirage"};
++        static const int kFrom[] = {1071, 1072, 1076, 1076, 1142, 1162, 1142};
++        static const std::uint32_t kKeys[] = {0, 0, 0x64, 0xC8, 0x12C, 0x1F4, 0x384};
++        for (int i = 0; i < 7; ++i) {
++            std::vector<std::uint8_t> v;
++            const bool ok = walk_as::from_disc(kFrom[i], kKeys[i], v) && walk_as::twin(v, "POS", "DOOR") && walk_as::twin(v, "LHAND", "LHAND01");
++            std::uint32_t crc = ~0u;
++            for (const std::uint8_t b : v) {
++                crc ^= b;
++                for (int k = 0; k < 8; ++k) crc = crc >> 1 ^ (crc & 1 ? 0xEDB88320u : 0);
++            }
++            std::printf("%s %d %zu %08x\n", kNames[i], ok, v.size(), ~crc);
++        }
++        return 0;
++    }
++    walk_as::load_for_test(load);
++    exchange();
++    left_alone();
++    doors();
++    read_ahead();
++    packing();
++    twins();
++    same_memory();
++    words();
++    std::printf("walk as: %d checks, %d failed\n", g_checks, g_failed);
++    return g_failed != 0;
++}

@@ -19,6 +19,7 @@ This port adds, as patches in `patches/`:
 - **Haulers that obey**: in the Kirlsa Caverns every hauler turns to the side you press. The original's stubborn ones can be switched
   back on.
 - **Over-the-shoulder camera** for exploring, off until you turn it on.
+- **Walk around as** Sophia, Maria, Cliff, Albel or Mirage in towns and dungeons.
 
 ## Play
 
@@ -58,11 +59,26 @@ Press **F1** and change *Camera* to *over the shoulder*. In towns, dungeons and 
 | Start | behind the player again |
 | Left stick up | walk away from the camera |
 
-Walls push the camera closer; right against one, it looks over the player's head. Battles, event scenes and places where the game has a
-view of its own keep the game's camera. You can switch at any time, and the choice is kept in `data\saves\keys.ini`.
+Walls push the camera closer; right against one, it looks over the player's head. Behind a door it begins once there is room behind the
+player, after a step or two. Battles, event scenes and places where the game has a view of its own keep the game's camera. You can
+switch at any time, and the choice is kept in `data\saves\keys.ini`.
 
 The game was made to be seen from above. From this low, some places show it: a black sky, walls without a top, plain textures close up. In small rooms
 there is little space behind the player, who can be out of the picture until you turn or walk on.
+
+## Walk around as someone else
+
+![Sophia, Maria, Cliff, Albel and Mirage in towns and dungeons](https://raw.githubusercontent.com/goodshepherd23/StarOcean3-Recomp/main/docs/pictures/characters.jpg)
+
+Press **F1** and change *Walk around as*: Fayt, Sophia, Maria, Cliff, Albel or Mirage. The character you walk with in towns and dungeons
+then has that look. The models come from your own disc.
+
+- The new look comes with the next door to another area, or after the next battle.
+- Only the look changes. Battles, the party and the story stay as they are, and event scenes can still show Fayt.
+- All of them move the way Fayt does.
+- A state saved with **F5** keeps the look it was saved with until the next door. Normal saves are not affected.
+
+The choice is kept in `data\saves\keys.ini`.
 
 ## Soft press
 

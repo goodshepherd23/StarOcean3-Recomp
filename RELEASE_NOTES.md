@@ -1,3 +1,18 @@
+# v0.4.0
+
+Walk around as Sophia, Maria, Cliff, Albel or Mirage.
+
+- **Walk around as.** Press F1 and pick who you walk around as in towns and dungeons. The new look comes with the next door to another
+  area, or after the next battle. Only the look changes: battles, the party and the story stay as they are, and event scenes can still
+  show Fayt. The models come from your own disc. It is Fayt until you change it.
+- **Camera after doors.** With the over-the-shoulder camera, coming through a door with a wall right behind showed only the floor until
+  the first step. The game's own view now stays until there is room behind the player.
+
+It works with either camera; the pictures in the README show the over-the-shoulder camera of v0.3.0. The idea comes from Celophi's
+videos of a character model mod; this one is written from scratch for the recomp.
+
+**Updating:** run setup again with your two discs. Saves, settings and cheat choices are kept.
+
 # v0.3.0
 
 An over-the-shoulder camera for exploring.
