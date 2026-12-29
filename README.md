@@ -47,8 +47,8 @@ where they are; the game reads them while you play. Press **F1** in the game for
 
 The folder must be on a local drive, without `;`, `%`, `[` or `]` in its path. A deep folder is fine: the build tools stop at paths of
 about 250 characters, so a data folder with a long path is used through a short link in `%LOCALAPPDATA%\SO3Recomp`. The files
-themselves stay in the data folder. After an update of this package, run setup again;
-saves are kept.
+themselves stay in the data folder. After an update of this package, start the game as usual; if it has to be built again,
+it says so, and you run setup once more. Saves are kept.
 
 ### C# or C++
 
@@ -104,8 +104,8 @@ Texture packs made for PCSX2 work here as well. None is included. For this game 
 and upscaled textures for the USA discs.
 
 1. Download the pack from its author's page.
-2. Unpack it into `data\textures`, which setup makes. In a launcher, the *HD textures* button opens the right folder; so does the link
-   in the setup window. Subfolders are fine, but a `.zip` or `.7z` has to be unpacked. Of the pack above, one disc's folder
+2. Unpack it into `data\textures`. Setup makes this folder, and so does the first start after an update; you can also make it yourself.
+   In a launcher, the *HD textures* button opens it. Subfolders are fine, but a `.zip` or `.7z` has to be unpacked. Of the pack above, one disc's folder
    (`SLUS-20488`, about 5 GB) is enough: the other one holds the same files, and it works for both discs.
 3. Start the game. Press **F1** and raise the resolution to 2x or more, or you will hardly see the difference.
 
