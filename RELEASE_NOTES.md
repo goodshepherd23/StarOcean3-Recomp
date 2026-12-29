@@ -1,3 +1,20 @@
+# v0.5.0
+
+HD textures, and a setup window.
+
+- **HD textures.** Texture packs made for PCSX2 now work: unpack one into the new *HD textures* folder (`data\textures`) and start the
+  game. None is included; the README names Panda_Venom's HD Remaster, a pack for this game, and how to use it. Raise the resolution
+  with F1 to 2x or more to see the difference. The *Texture pack* line in the F1 menu switches it off and on for comparing.
+- **Setup window.** Double-click `StarOcean3.cmd`, choose your two discs and press *Set up*. No command has to be typed any more.
+- **No PowerShell.** Setup and start are now a small program, in two versions that do the same. The usual download has it as C# source,
+  which the compiler that is part of Windows builds on your PC. `StarOcean3-App-v0.5.0-tool.zip` has it ready-made in C++. Take that one
+  if a virus scanner stops the C# version by mistake, or put its `StarOcean3-App.exe` beside `StarOcean3.cmd`.
+
+The game itself is the same as in v0.4.1.
+
+**Updating:** a game built with v0.4.1 goes on working without setup. From an older version, run setup again with your two discs. Saves,
+settings and cheat choices are kept.
+
 # v0.4.1
 
 Fixes faces and characters that looked wrong.

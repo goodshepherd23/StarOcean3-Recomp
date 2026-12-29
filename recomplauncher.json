@@ -87,6 +87,11 @@
       {
         "path": "{data}/logs"
       }
+    ],
+    "textures": [
+      {
+        "path": "{data}/textures"
+      }
     ]
   },
   "actions": [
@@ -94,6 +99,12 @@
       "id": "logs",
       "label": "Logs",
       "open": "logs"
+    },
+    {
+      "id": "textures",
+      "label": "HD textures",
+      "help": "Unpack a PCSX2 texture pack into this folder. Optional, not included.",
+      "open": "textures"
     }
   ],
   "exit_codes": {

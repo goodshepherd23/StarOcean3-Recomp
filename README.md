@@ -20,6 +20,7 @@ This port adds, as patches in `patches/`:
   back on.
 - **Over-the-shoulder camera** for exploring, off until you turn it on.
 - **Walk around as** Sophia, Maria, Cliff, Albel or Mirage in towns and dungeons.
+- **HD textures**: a folder for texture packs made for PCSX2. No pack is included.
 
 ## Play
 
@@ -32,19 +33,35 @@ You need Windows 10 or 11 (x64), about 5 GB of free space, an internet connectio
 
 Images with changed audio (undub) work as long as the game's program is the original one.
 
+Double-click **StarOcean3.cmd**. A window opens: choose the two discs, press **Set up**, and **Play** when it is done. From then on the
+same file starts the game. The same without a window:
+
 ```
 StarOcean3.cmd --prepare --disc1="D:\path\disc1.iso" --disc2="D:\path\disc2.iso"
-StarOcean3.cmd
+StarOcean3.cmd --play
 ```
 
-Setup downloads its own compiler and tools (nothing has to be installed) and takes about 15 minutes. Keep the two images where they
-are; the game reads them while you play. Press **F1** in the game for controls, resolution, widescreen and sound. Saves are in
+Setup downloads its own compiler and tools (nothing has to be installed) and takes about 15 minutes. Keep the two images
+where they are; the game reads them while you play. Press **F1** in the game for controls, resolution, widescreen and sound. Saves are in
 `data\saves`, logs in `data\logs`.
 
 The folder must be on a local drive, without `;`, `%`, `[` or `]` in its path. A deep folder is fine: the build tools stop at paths of
 about 250 characters, so a data folder with a long path is used through a short link in `%LOCALAPPDATA%\SO3Recomp`. The files
 themselves stay in the data folder. After an update of this package, run setup again;
 saves are kept.
+
+### C# or C++
+
+The setup program comes in two versions that do the same, and either one goes on with what the other has built:
+
+| | |
+| --- | --- |
+| **C#** (`StarOcean3-Recomp-...-windows-x64.zip`) | Source only, in `scripts\src`. The compiler that is part of Windows makes the program on your PC on the first start. |
+| **C++** (`StarOcean3-App-...-tool.zip`) | The same package with `StarOcean3-App.exe`, ready-made from `scripts\cpp`. Nothing is compiled for setup itself. |
+
+The C# program is made anew on every PC, so no virus scanner has seen that very file before, and some take it for something bad by
+mistake: in our tests Windows Defender did so with about one in twenty. If that happens, or setup says it could not make its own
+program, use the C++ version: put `StarOcean3-App.exe` beside `StarOcean3.cmd`, and it is used from then on. Deleting it goes back to C#.
 
 The first time you save, the game offers to format the empty memory card: choose **Yes**.
 
@@ -79,6 +96,20 @@ then has that look. The models come from your own disc.
 - A state saved with **F5** keeps the look it was saved with until the next door. Normal saves are not affected.
 
 The choice is kept in `data\saves\keys.ini`.
+
+## HD textures
+
+Texture packs made for PCSX2 work here as well. None is included. For this game there is Panda_Venom's
+[HD Remaster](https://gbatemp.net/threads/star-ocean-till-the-end-of-time-usa-hd-remaster-1-0.611779/), a fan-made pack of redrawn
+and upscaled textures for the USA discs.
+
+1. Download the pack from its author's page.
+2. Unpack it into `data\textures`, which setup makes. In a launcher, the *HD textures* button opens the right folder; so does the link
+   in the setup window. Subfolders are fine, but a `.zip` or `.7z` has to be unpacked. Of the pack above, one disc's folder
+   (`SLUS-20488`, about 5 GB) is enough: the other one holds the same files, and it works for both discs.
+3. Start the game. Press **F1** and raise the resolution to 2x or more, or you will hardly see the difference.
+
+*Texture pack* in the F1 menu switches it off and on while you play, for comparing. To stop using a pack, take it out of the folder.
 
 ## Soft press
 
