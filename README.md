@@ -103,6 +103,10 @@ Texture packs made for PCSX2 work here as well. None is included. For this game 
 [HD Remaster](https://gbatemp.net/threads/star-ocean-till-the-end-of-time-usa-hd-remaster-1-0.611779/), a fan-made pack of redrawn
 and upscaled textures for the USA discs.
 
+![The battle display, the ground in the Ruins of Mosel and the hotel floor, without and with the pack](https://raw.githubusercontent.com/goodshepherd23/StarOcean3-Recomp/main/docs/pictures/hd-textures.jpg)
+
+Full-size details at three times the PS2's resolution, without and with the pack.
+
 1. Download the pack from its author's page.
 2. Unpack it into `data\textures`. Setup makes this folder, and so does the first start after an update; you can also make it yourself.
    In a launcher, the *HD textures* button opens it. Subfolders are fine, but a `.zip` or `.7z` has to be unpacked. Of the pack above, one disc's folder
