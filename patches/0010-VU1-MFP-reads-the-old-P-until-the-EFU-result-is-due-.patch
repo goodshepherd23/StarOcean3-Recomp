@@ -1,0 +1,564 @@
+From ec32f95565cd8e13aa2c6950b45a454f13bdef95 Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:52:56 -0600
+Subject: [PATCH 10/11] VU1: MFP reads the old P until the EFU result is due
+ (dark triangles on faces in Star Ocean 3)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ recomp/vurecomp_gen.cpp        |  20 ++++--
+ runtime/include/ps2/vu_ops.hpp |  29 ++++++++
+ runtime/src/vu_jit.cpp         |  60 +++++++++++++++-
+ runtime/src/vu_micro.cpp       |  41 +++++++----
+ tests/vu_mfp.py                | 123 +++++++++++++++++++++++++++++++++
+ 5 files changed, 255 insertions(+), 18 deletions(-)
+ create mode 100644 tests/vu_mfp.py
+
+diff --git a/recomp/vurecomp_gen.cpp b/recomp/vurecomp_gen.cpp
+index de8f71f..5611100 100644
+--- a/recomp/vurecomp_gen.cpp
++++ b/recomp/vurecomp_gen.cpp
+@@ -506,7 +506,9 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask,
+         case 0x43: c = std::format("r.r = (r.r ^ r.vf[{}].w[{}]) & 0x7FFFFFu; ", fs, fsf); break;
+         case 0x64:
+             if (ft) l.writes = static_cast<int>(ft);
+-            if (ft) for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = r.p; ", ft, i); break;
++            if (ft && dest) c = "fl.sync_p(r); ";
++            if (ft) for (int i = 0; i < 4; ++i) if (lane(dest, i)) c += std::format("r.vf[{}].w[{}] = r.p; ", ft, i);
++            break;
+         // Match the interpreter's lower(): VU0 has no TOP and reads ITOP from
+         // VIF0; the no-argument helpers expose VU1's latched values.
+         case 0x68: c = std::format("set_vi(r, {}, {}); ", it, unit0 ? "0u" : "vu::top()"); break;
+@@ -516,9 +518,9 @@ Lower lower(std::uint32_t w, std::uint32_t pc, std::uint32_t code_mask = kMask,
+             c = std::format("packet = {{r.vi[{}], fl.t, start_pc}}; ", is);
+             break;
+         case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x78: case 0x79: case 0x7A: case 0x7C: case 0x7D: case 0x7E:
+-            c = std::format("efu(r, {}u, {}u, {}u); ", index, fs, fsf);
++            c = std::format("{{ const std::uint32_t pb = fl.begin_p(r); efu(r, {}u, {}u, {}u); fl.end_p(r, pb, {}u); }} ", index, fs, fsf, ps2::vu::p_unit_latency(w, 0));
+             break;
+-        case 0x7B: break;
++        case 0x7B: c = "fl.flush_p(r); "; break;
+         default: l.supported = false; break;
+         }
+         return l;
+@@ -751,7 +753,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
+     std::map<std::uint32_t, Lower> lowers;
+     // A VU0 program's MAC and status are read by the EE after it: every way out counts as a reader in live_in below, so the last flag
+     // sites before an end stay live; the others only add their sticky bits, as in a VU1 program.
+-    bool any_status = false, any_flags = false, any_q = false, any_status_low = false;
++    bool any_status = false, any_flags = false, any_q = false, any_p = false, any_status_low = false;
+     // VU0 poll loops (2-insn or 4-insn): map back-edge delay slot PC -> (loop_pc, vi_wait_mask).
+     // Compiled VU0 programs yield back to the EE at these loops and resume via switch(r.tpc) on CTC2.
+     std::map<std::uint32_t, std::pair<std::uint32_t, unsigned>> poll_back;
+@@ -774,6 +776,7 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
+         any_status_low = any_status_low || l.reads_status_low;
+         any_flags = any_flags || l.reads_flags;
+         any_q = any_q || l.code.find("fl.end_q(") != std::string::npos;
++        any_p = any_p || l.code.find("fl.end_p(") != std::string::npos;
+         if (p.unit == 0 && (!l.supported || (l.jump && !dyn) || l.kick)) return {};
+         lowers[pc] = l;
+     }
+@@ -1542,6 +1545,12 @@ std::string generate(const Program &p0, std::string &name, const std::vector<Pro
+         replace_all(o, "r.tpc = ", "fl.flush_q(r); r.tpc = ");
+         replace_all(o, "vu::give_up(", "fl.flush_q(r); vu::give_up(");
+     }
++    if (any_p) {
++        // the same for a result still in the EFU
++        if (!pipe_hop) replace_all(o, "vu::interpret(", "fl.flush_p(r); vu::interpret(");
++        replace_all(o, "r.tpc = ", "fl.flush_p(r); r.tpc = ");
++        replace_all(o, "vu::give_up(", "fl.flush_p(r); vu::give_up(");
++    }
+     if (p.unit == 0) {
+         replace_all(o, "store_at(", "qword(mem, ");
+         replace_all(o, "qword(mem,", "qword<255u>(mem,");
+@@ -1607,7 +1616,8 @@ namespace ps2::vurecomp {
+ // 32: VU1 programs read their float constants (pairs with the I bit) from the code memory; their key does not hold them (#310).
+ // 33: the EFU uses integer arithmetic and can run under the body's rounding mode.
+ // 34: the processor rounds toward zero and flushes tiny results, so no result is cleaned any more; Q stays in a vector register.
+-const char *const kGeneratorVersion = "vurecomp 34";
++// 35: an MFP reads the P from before an EFU instruction until its result is due.
++const char *const kGeneratorVersion = "vurecomp 35";
+ 
+ // The key a program is built and found under, worked out from its code: VU0 keeps program_key (the address counts), VU1 has program_key_moved
+ // (the same code at any address is one program). A recording of the old kind (VU1, its name holds a key that counted the address) is a
+diff --git a/runtime/include/ps2/vu_ops.hpp b/runtime/include/ps2/vu_ops.hpp
+index 4275688..25f0bdb 100644
+--- a/runtime/include/ps2/vu_ops.hpp
++++ b/runtime/include/ps2/vu_ops.hpp
+@@ -320,6 +320,11 @@ inline bool waits_p(std::uint32_t lo, std::uint32_t hi) {
+     return !(hi & 0x80000000u) && lower_major(lo) == 0x40 && (lo & 0x3Fu) == 0x3Fu && ((lo >> 6) & 31u) == 0x1Eu;
+ }
+ 
++// MFP: it does not wait, so what it reads depends on the cycle it issues at.
++inline bool reads_p(std::uint32_t lo, std::uint32_t hi) {
++    return !(hi & 0x80000000u) && lower_major(lo) == 0x40 && (lo & 0x3Fu) == 0x3Cu && ((lo >> 6) & 31u) == 0x19u;
++}
++
+ // What an instruction pair reads and writes that the pipeline can still be busy with: the vector lanes it needs and the ones
+ // it writes (register * 4 + lane), the integer registers it reads and the one an ILW loads, and the divide unit (a WAITQ or
+ // a new divide waits for the quotient of the last one, q_set is the latency of the divide it starts), and the same for
+@@ -1344,6 +1349,30 @@ struct FlagPipe {
+     std::uint8_t vf_rem[128] = {};  // remaining cycles (0..4) until each VF lane is ready across a JR/JALR pipe hop
+     std::uint8_t vi_rem[16] = {};   // remaining cycles (0..4) until each VI load is ready across a JR/JALR pipe hop
+ 
++    // P the same way: the result of an EFU instruction is not in P until it has left the EFU. An MFP before that still reads the result
++    // before it (Star Ocean 3 starts the 1 / length for the next corner and then takes the one of this corner, for the light near a lamp).
++    std::uint32_t p_value = 0, p_due = 0;
++    bool p_pending = false;
++
++    PS2_VU_INLINE std::uint32_t begin_p(Vu0Regs &r) {
++        flush_p(r);
++        return r.p;
++    }
++    PS2_VU_INLINE void end_p(Vu0Regs &r, std::uint32_t before, std::uint32_t latency) {
++        p_value = r.p;
++        r.p = before;
++        p_due = t + latency;
++        p_pending = true;
++    }
++    PS2_VU_INLINE void sync_p(Vu0Regs &r) {
++        if (p_pending && t >= p_due) flush_p(r);
++    }
++    PS2_VU_INLINE void flush_p(Vu0Regs &r) {
++        if (!p_pending) return;
++        r.p = p_value;
++        p_pending = false;
++    }
++
+     PS2_VU_INLINE std::uint32_t begin_q(Vu0Regs &r) {
+         flush_q(r);
+         return r.q;
+diff --git a/runtime/src/vu_jit.cpp b/runtime/src/vu_jit.cpp
+index c1eb3f4..5d3c22d 100644
+--- a/runtime/src/vu_jit.cpp
++++ b/runtime/src/vu_jit.cpp
+@@ -46,7 +46,8 @@ constexpr std::uint32_t kOffMac = offsetof(Vu0Regs, mac);
+ constexpr std::uint32_t kOffMh = offsetof(vuops::FlagPipe, mh), kOffCh = offsetof(vuops::FlagPipe, ch), kOffMacTs = offsetof(vuops::FlagPipe, mac_ts),
+                         kOffMacV = offsetof(vuops::FlagPipe, mac_v), kOffStatusV = offsetof(vuops::FlagPipe, status_v), kOffClipTs = offsetof(vuops::FlagPipe, clip_ts),
+                         kOffClipV = offsetof(vuops::FlagPipe, clip_v), kOffT = offsetof(vuops::FlagPipe, t), kOffQPending = offsetof(vuops::FlagPipe, q_pending),
+-                        kOffQValue = offsetof(vuops::FlagPipe, q_value), kOffQReady = offsetof(vuops::FlagPipe, q_ready), kOffPReady = offsetof(vuops::FlagPipe, p_ready);
++                        kOffQValue = offsetof(vuops::FlagPipe, q_value), kOffQReady = offsetof(vuops::FlagPipe, q_ready), kOffPReady = offsetof(vuops::FlagPipe, p_ready),
++                        kOffPPending = offsetof(vuops::FlagPipe, p_pending), kOffPValue = offsetof(vuops::FlagPipe, p_value), kOffPDue = offsetof(vuops::FlagPipe, p_due);
+ constexpr std::uint32_t kOffStatus = offsetof(Vu0Regs, status), kOffClip = offsetof(Vu0Regs, clip), kOffTpc = offsetof(Vu0Regs, tpc);
+ 
+ bool lane(unsigned dest, int i) { return dest & (8u >> i); }
+@@ -865,6 +866,37 @@ private:
+         c_.end();
+     }
+ 
++    void take_p() {
++        c_.get(kR);
++        fl();
++        c_.load(kOffPValue);
++        c_.store(kOffP);
++        fl();
++        c_.i32c(0);
++        c_.store8(kOffPPending);
++    }
++
++    void flush_p() {
++        fl();
++        c_.load8(kOffPPending);
++        c_.open_if();
++        take_p();
++        c_.end();
++    }
++
++    void sync_p() {
++        fl();
++        c_.load8(kOffPPending);
++        c_.get(kT);
++        fl();
++        c_.load(kOffPDue);
++        c_.op(kOpGeU);
++        c_.op(kOpAnd);
++        c_.open_if();
++        take_p();
++        c_.end();
++    }
++
+     void sync_q() {
+         fl();
+         c_.load8(kOffQPending);
+@@ -1563,6 +1595,7 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
+             break;
+         case 0x64:
+             if (ft) {
++                sync_p();
+                 c_.get(kR);
+                 c_.load(kOffP);
+                 c_.set(kTmp);
+@@ -1577,12 +1610,31 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
+             c_.call(kKick);
+             break;
+         case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x78: case 0x79: case 0x7A: case 0x7C: case 0x7D: case 0x7E:
++            flush_p();
++            c_.get(kR);
++            c_.load(kOffP);
++            c_.set(kTmp);
+             c_.get(kR);
+             c_.i32c(index);
+             c_.i32c(fs);
+             c_.i32c(fsf);
+             c_.call(kEfu);
++            fl();
++            c_.get(kR);
++            c_.load(kOffP);
++            c_.store(kOffPValue);
++            c_.get(kR);
++            c_.get(kTmp);
++            c_.store(kOffP);
++            fl();
++            c_.i32c(1);
++            c_.store8(kOffPPending);
+             if (const std::uint32_t plat = p_unit_latency(w, 0)) {
++                fl();
++                c_.get(kT);
++                c_.i32c(plat);
++                c_.op(kOpAdd);
++                c_.store(kOffPDue);
+                 fl();
+                 c_.get(kT);
+                 c_.i32c(plat - 1u);
+@@ -1591,6 +1643,7 @@ bool Translator::lower(std::uint32_t w, std::uint32_t pc) {
+             }
+             break;
+         case 0x7B:
++            flush_p();
+             fl();
+             c_.i32c(0);
+             c_.store(kOffPReady);
+@@ -2003,6 +2056,9 @@ void Translator::prologue() {
+     fl();
+     c_.i32c(0);
+     c_.store8(kOffQPending);
++    fl();
++    c_.i32c(0);
++    c_.store8(kOffPPending);
+     c_.i32c(layout_.entry);
+     c_.load(offsetof(Entry, cycle));
+     c_.tee(kTmp);
+@@ -2190,6 +2246,7 @@ bool Translator::run(std::vector<std::uint8_t> &out) {
+     c_.byte(0x0B);
+     write_back_vi();
+     store_t();
++    flush_p();
+     for (const auto &[ready_off, wait_off] : std::initializer_list<std::pair<std::uint32_t, std::uint32_t>>{
+              {kOffQReady, offsetof(Entry, q_wait)}, {kOffPReady, offsetof(Entry, p_wait)}}) {
+         c_.i32c(layout_.entry);
+@@ -2214,6 +2271,7 @@ bool Translator::run(std::vector<std::uint8_t> &out) {
+     c_.byte(0x0B);
+     write_back_vi();
+     flush_q();
++    flush_p();
+     if_kick();
+     c_.call(kFinish);
+     c_.end();
+diff --git a/runtime/src/vu_micro.cpp b/runtime/src/vu_micro.cpp
+index 64197f3..1dd2a0f 100644
+--- a/runtime/src/vu_micro.cpp
++++ b/runtime/src/vu_micro.cpp
+@@ -816,7 +816,7 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool
+         case 0x41: if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) r.vf[ft].w[i] = (r.r & 0x7FFFFFu) | fp::kOne; break;
+         case 0x42: r.r = r.vf[fs].w[fsf] & 0x7FFFFFu; break;
+         case 0x43: r.r = (r.r ^ r.vf[fs].w[fsf]) & 0x7FFFFFu; break;
+-        case 0x64: if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) r.vf[ft].w[i] = r.p; break;
++        case 0x64: if (u.pipe) u.pipe->sync_p(r); if (ft) for (int i = 0; i < 4; ++i) if (dest & (8u >> i)) r.vf[ft].w[i] = r.p; break;
+         // g_top and g_itop are VU1's, set by the VIF1 on the thread that runs VU1; VU0 (run from the EE thread) has no TOP and its own
+         // ITOP in the VIF0. Sharing them lost VU1 its TOP whenever the VIF0 started a program, and gave VU0 whatever VU1 had latched.
+         case 0x68: store_vi(r, it, u.code == g_vu1_code ? g_top : 0u); break;
+@@ -827,9 +827,13 @@ void lower(Unit &u, std::uint32_t w, std::uint32_t pc, std::uint32_t &npc, bool
+             u.kick = {r.vi[is], u.pipe->t, u.start};
+             break;
+         case 0x70: case 0x71: case 0x72: case 0x73: case 0x74: case 0x75: case 0x76: case 0x78: case 0x79: case 0x7A: case 0x7C: case 0x7D: case 0x7E:
++        {
++            const std::uint32_t before = u.pipe ? u.pipe->begin_p(r) : r.p;
+             vuops::efu(r, index, fs, fsf);
++            if (u.pipe) u.pipe->end_p(r, before, p_unit_latency(w, 0));
+             break;
+-        case 0x7B: break;
++        }
++        case 0x7B: if (u.pipe) u.pipe->flush_p(r); break;
+         default:
+             if (g_reported++ < 32) std::fprintf(stderr, "[vu] lower special 0x%X (0x%08X) at 0x%04X\n", index, w, pc);
+             break;
+@@ -943,8 +947,8 @@ void run_reference(int n, std::uint32_t address);
+ struct KickInfo {
+     static constexpr std::uint8_t kExitMask = 3u, kExitNear = 1u, kExitFar = 2u;
+     static constexpr std::uint8_t kHasStore = 4u, kHasHandoff = 8u;
+-    static constexpr std::uint8_t kHasMacRead = 16u, kHasClipRead = 32u, kHasQRead = 64u;
+-    static constexpr std::uint8_t kHasFlagRead = kHasMacRead | kHasClipRead | kHasQRead;
++    static constexpr std::uint8_t kHasMacRead = 16u, kHasClipRead = 32u, kHasQRead = 64u, kHasPRead = 128u;
++    static constexpr std::uint8_t kHasFlagRead = kHasMacRead | kHasClipRead | kHasQRead | kHasPRead;
+     // 0 = none in reachable(entry), else min_pairs + 1 (1..255). All-zero default keeps g_entries in .bss.
+     std::uint8_t first_kick = 0;
+     std::uint8_t first_q = 0;
+@@ -1474,7 +1478,7 @@ KickInfo analyze_kick_info(const std::uint8_t *code, std::uint32_t entry, const
+     std::array<std::uint8_t, 2048> in_pcs{};
+     std::array<std::uint8_t, 2048> handoff{};
+     for (std::uint32_t pc : pcs) in_pcs[pc >> 3] = 1;
+-    bool any_kick = false, any_q = false, any_p = false, any_exit = false, any_q_set = false, any_q_read = false;
++    bool any_kick = false, any_q = false, any_p = false, any_exit = false, any_q_set = false, any_q_read = false, any_p_set = false, any_p_read = false;
+     const bool any_handoff = seed_handoff(code, pcs, in_pcs, handoff);
+     if (any_handoff) {
+         any_exit = true;
+@@ -1488,13 +1492,16 @@ KickInfo analyze_kick_info(const std::uint8_t *code, std::uint32_t entry, const
+         if (!(hi & 0x80000000u) && is_jump_register(lo)) any_exit = true;
+         info.flags |= flag_read_kind(lo, hi);
+         if (reads_q(hi)) any_q_read = true;
++        if (reads_p(lo, hi)) any_p_read = true;
+         const VfUse u = vf_use(lo, hi);
+         if (u.store) info.flags |= KickInfo::kHasStore;
+         if (u.q_set) any_q_set = true;
++        if (u.p_set) any_p_set = true;
+         if (u.q_wait) any_q = true;
+         if (u.p_wait) any_p = true;
+     }
+     if (any_q_set && any_q_read) info.flags |= KickInfo::kHasQRead;
++    if (any_p_set && any_p_read) info.flags |= KickInfo::kHasPRead;
+     if (any_handoff) propagate_handoff(code, 16383u, pcs, entry, in_pcs, handoff);
+     if (!any_kick && !any_q && !any_p && !any_exit) return info;
+     constexpr unsigned kMaxDepth = 54;
+@@ -1615,6 +1622,7 @@ __attribute__((noinline)) bool packet_waits_slow(std::uint32_t pc, const Entry &
+     const bool has_mac_read = (info.flags & KickInfo::kHasMacRead) != 0;
+     const bool has_clip_read = (info.flags & KickInfo::kHasClipRead) != 0;
+     const bool has_q_read = (info.flags & KickInfo::kHasQRead) != 0;
++    const bool has_p_read = (info.flags & KickInfo::kHasPRead) != 0;
+     const bool has_flag_read = (info.flags & KickInfo::kHasFlagRead) != 0;
+     const bool has_kick = info.first_kick != 0;
+     if (!open && !has_kick && !has_flag_read && !has_exit) return false;
+@@ -1633,7 +1641,7 @@ __attribute__((noinline)) bool packet_waits_slow(std::uint32_t pc, const Entry &
+         std::uint32_t pc;
+         PipeState real, comp;
+         std::uint8_t comp_q = 0, comp_p = 0;  // compiled B's dynamic fl.q_ready / fl.p_ready relative to fl.t
+-        std::uint8_t mac_rem = 0, clip_rem = 0, q_rem = 0;  // cycles remaining until an in-flight MAC/STATUS, CLIP, or Q write in B lands
++        std::uint8_t mac_rem = 0, clip_rem = 0, q_rem = 0, p_rem = 0;  // cycles remaining until an in-flight MAC/STATUS, CLIP, Q, or P write in B lands
+         bool kicked = false;
+         bool ending = false;
+         std::uint8_t br = 0;  // 0 = none, 1 = conditional, 2 = unconditional, 3 = register jump
+@@ -1649,7 +1657,7 @@ __attribute__((noinline)) bool packet_waits_slow(std::uint32_t pc, const Entry &
+         if (seed_handoff(g_vu1_code, pcs, in_pcs, handoff))
+             propagate_handoff(g_vu1_code, 16383u, pcs, pc, in_pcs, handoff);
+     }
+-    Walk cur{pc, real, PipeState{}, static_cast<std::uint8_t>(q_wait > 1 ? q_wait : 0), static_cast<std::uint8_t>(p_wait > 1 ? p_wait : 0), 0, 0, 0, open};
++    Walk cur{pc, real, PipeState{}, static_cast<std::uint8_t>(q_wait > 1 ? q_wait : 0), static_cast<std::uint8_t>(p_wait > 1 ? p_wait : 0), 0, 0, 0, 0, open};
+     std::vector<Walk> extra;
+     constexpr unsigned kMaxWalkSteps = 64;
+     unsigned steps = 0;
+@@ -1675,21 +1683,26 @@ __attribute__((noinline)) bool packet_waits_slow(std::uint32_t pc, const Entry &
+         if (cur.mac_rem) --cur.mac_rem;
+         if (cur.clip_rem) --cur.clip_rem;
+         if (cur.q_rem) --cur.q_rem;
++        if (cur.p_rem) --cur.p_rem;
+         const bool timing_matters = cur.kicked
+-            || (has_exit && (cur.mac_rem || cur.clip_rem || cur.q_rem))
++            || (has_exit && (cur.mac_rem || cur.clip_rem || cur.q_rem || cur.p_rem))
+             || (has_mac_read && cur.mac_rem)
+             || (has_clip_read && cur.clip_rem)
+-            || (has_q_read && cur.q_rem);
++            || (has_q_read && cur.q_rem)
++            || (has_p_read && cur.p_rem);
+         if (sr != sc && timing_matters) return true;
+         if (is_xgkick(lo, hi)) cur.kicked = true;
+         cur.mac_rem = cur.mac_rem > sc ? static_cast<std::uint8_t>(cur.mac_rem - sc) : 0u;
+         cur.clip_rem = cur.clip_rem > sc ? static_cast<std::uint8_t>(cur.clip_rem - sc) : 0u;
+         cur.q_rem = cur.q_rem > sc ? static_cast<std::uint8_t>(cur.q_rem - sc) : 0u;
++        cur.p_rem = cur.p_rem > sc ? static_cast<std::uint8_t>(cur.p_rem - sc) : 0u;
+         const std::uint8_t fkind = upper_pipe_flag_kind(hi);
+         if (fkind == 1u) cur.mac_rem = 4u;
+         else if (fkind == 2u) cur.clip_rem = 4u;
+         if (u.q_set) cur.q_rem = u.q_set;
+         else if (waits_q(lo, hi)) cur.q_rem = 0u;
++        if (has_p_read && u.p_set) cur.p_rem = static_cast<std::uint8_t>(u.p_set + 1u);
++        else if (waits_p(lo, hi)) cur.p_rem = 0u;
+         cur.real = step_norm(cur.real, u, sr);
+         cur.comp = step_norm(cur.comp, u, sc);
+         cur.comp_q = cur.comp_q > sc + 2u ? static_cast<std::uint8_t>(cur.comp_q - sc - 1u) : 0u;
+@@ -2232,7 +2245,7 @@ void run_fast(int n, std::uint32_t address, const vuops::FlagPipe *initial_pipe,
+     if (initial_pipe) {
+         pipe = *initial_pipe;
+         if (n == 1) u.kick = g_vu1_entry.packet;
+-        ready_max = std::max(pipe.q_ready, pipe.p_ready);
++        ready_max = std::max(pipe.q_ready, pipe.p_ready + 1u);  // P holds a result one cycle after a WAITP may issue
+         for (unsigned i = 0; i < 128u; ++i) {
+             if (pipe.vf_rem[i]) {
+                 const std::uint32_t ready = pipe.t + pipe.vf_rem[i];
+@@ -2273,7 +2286,7 @@ void run_fast(int n, std::uint32_t address, const vuops::FlagPipe *initial_pipe,
+     // no compiled function at all (Star Ocean 3 starts its heaviest ones that way). Only that start is run here; the compiled code goes on.
+     hand_back = hand_back && (initial_pipe || lead_in);
+     if (lead_in && !initial_pipe) {
+-        ready_max = std::max(pipe.q_ready, pipe.p_ready);
++        ready_max = std::max(pipe.q_ready, pipe.p_ready + 1u);  // P holds a result one cycle after a WAITP may issue
+         for (const auto &reg : vf_ready)
+             for (const std::uint32_t ready : reg) ready_max = std::max(ready_max, ready);
+         for (const std::uint32_t ready : vi_ready) ready_max = std::max(ready_max, ready);
+@@ -2312,6 +2325,7 @@ void run_fast(int n, std::uint32_t address, const vuops::FlagPipe *initial_pipe,
+             hand_back = false;
+             if (lookup(pc)) {
+                 pipe.flush_q(r);
++                pipe.flush_p(r);
+                 if (n == 1) {
+                     g_vu1_entry.cycle = pipe.t;
+                     g_vu1_entry.packet = u.kick;
+@@ -2338,7 +2352,7 @@ void run_fast(int n, std::uint32_t address, const vuops::FlagPipe *initial_pipe,
+             pipe.t = issue_cycle(d.use, pipe.t + 1u, vf_ready, vi_ready, pipe.q_ready, pipe.p_ready);
+             if (d.use.p_set) pipe.p_ready = pipe.t + d.use.p_set;
+             retire(d.use, pipe.t, vf_ready, vi_ready);
+-            if (hand_back) ready_max = std::max({ready_max, pipe.p_ready, pipe.t + std::max<std::uint32_t>(d.use.nw || d.use.vi_load ? 4u : 0u, d.use.q_set)});
++            if (hand_back) ready_max = std::max({ready_max, pipe.p_ready + 1u, pipe.t + std::max<std::uint32_t>(d.use.nw || d.use.vi_load ? 4u : 0u, d.use.q_set)});
+         } else {
+             ++pipe.t;
+         }
+@@ -2384,6 +2398,7 @@ void run_fast(int n, std::uint32_t address, const vuops::FlagPipe *initial_pipe,
+             if (u.kick.active()) xgkick(u, u.kick);
+             if (n == 1) g_vu1_entry.packet.clear();
+             pipe.flush_q(r);
++            pipe.flush_p(r);
+             r.tpc = pc;
+             return;
+         }
+@@ -2513,6 +2528,7 @@ void run_reference(int n, std::uint32_t address) {
+                         const unsigned mask = vu0_poll_mask(u.code, loop_pc);
+                         if (mask) {
+                             pipe.flush_q(r);
++                            pipe.flush_p(r);
+                             r.tpc = loop_pc;
+                             vu0_wait_mask = mask;
+                             return;
+@@ -2545,6 +2561,7 @@ void run_reference(int n, std::uint32_t address) {
+             if (u.kick.active()) xgkick(u, u.kick);
+             if (log_calls && n == 0) log_state("vu0ret");
+             pipe.flush_q(r);
++            pipe.flush_p(r);
+             r.tpc = pc;
+             return;
+         }
+diff --git a/tests/vu_mfp.py b/tests/vu_mfp.py
+new file mode 100644
+index 0000000..f891345
+--- /dev/null
++++ b/tests/vu_mfp.py
+@@ -0,0 +1,123 @@
++#!/usr/bin/env python3
++"""Compiled VU1 programs: MFP reads P as it stands, not the result an EFU instruction has yet to deliver.
++
++The elementary function unit (EFU) is a pipeline: ESQRT needs 12 cycles and ERLENG 24 until the result is in P. An MFP before that reads
++the result from before. Star Ocean 3 lights the corners of its characters that way near a lamp: WAITP, ERLENG for the next corner, and right
++after it MFP for the 1 / length of this one. With the new result in P at once every corner had the distance of its neighbour, and dark
++triangles stood on the faces.
++
++No game data: the programs are made up. Each one is translated, compiled with clang++ and run. P starts at 0, ESQRT of vf1.x (4) gives 2,
++ESQRT of vf2.x (16) gives 4 and ERLENG of vf3 (0, 0, 4) gives 0.25. What the MFPs got (vf6.x and vf7.x) and P at the end are compared.
++
++Run from the repository root: python tests/vu_mfp.py [clang++]
++"""
++from pathlib import Path
++import shutil
++import subprocess
++import sys
++import tempfile
++
++root = Path(__file__).resolve().parents[1]
++cxx = sys.argv[1] if len(sys.argv) > 1 else shutil.which('clang++')
++if not cxx:
++    sys.exit('no clang++ on the PATH')
++
++GENERATOR = r'''
++#define main vurecomp_main
++#include "recomp/vurecomp_gen.cpp"
++#undef main
++#include <cstdio>
++
++constexpr std::uint32_t nop = 0x8000033C, unop = 0x000002FF, end = 0x40000000;
++static std::uint32_t fmac(unsigned funct, unsigned dest, unsigned fd, unsigned fs, unsigned ft) { return (dest << 21) | (ft << 16) | (fs << 11) | (fd << 6) | funct; }
++static std::uint32_t special(unsigned index, unsigned dest, unsigned ft, unsigned fs) { return (dest << 21) | (ft << 16) | (fs << 11) | ((index >> 2) << 6) | (0x3Cu | (index & 3u)); }
++// Lower instructions of the 0x40 group: SQRT Q = sqrt(vf[ft].ftf), EFU ones on vf[fs].fsf, WAITP, MTIR.
++static std::uint32_t sqrt_q(unsigned ftf, unsigned ft) { return (0x40u << 25) | (ftf << 23) | (ft << 16) | (0xEu << 6) | 0x3D; }
++static std::uint32_t efu(unsigned index, unsigned fsf, unsigned fs) { return (0x40u << 25) | (fsf << 21) | (fs << 11) | ((index >> 2) << 6) | (0x3Cu | (index & 3u)); }
++static std::uint32_t waitp() { return (0x40u << 25) | (0x1Eu << 6) | 0x3F; }
++static std::uint32_t mtir(unsigned it, unsigned fs) { return (0x40u << 25) | (it << 16) | (fs << 11) | (0xFu << 6) | 0x3C; }
++static std::uint32_t mfp(unsigned ft) { return (0x40u << 25) | (8u << 21) | (ft << 16) | (0x19u << 6) | 0x3C; }
++constexpr unsigned kEsqrt = 0x78, kErleng = 0x73;
++
++int main(int, char **argv) {
++    std::ofstream out(argv[1]);
++    out << "#include \"ps2/vu_ops.hpp\"\n#include <cstdio>\n#include <cstdlib>\n"
++           "namespace ps2 { std::uint8_t g_vu1_code[16384]; } namespace ps2::vu { unsigned g_hops = 0; void interpret(int, std::uint32_t) { ++g_hops; } void kick(Kick &, std::uint32_t) { std::abort(); } void late_stores(Kick &, std::uint32_t, const StoreNote *, std::uint32_t) { std::abort(); } Entry g_entry_obj; Entry *g_entry = &g_entry_obj; }\n"
++           "using namespace ps2; using namespace ps2::vuops;\n";
++    std::string table = "static void (*const kFns[])(Vu0Regs &, std::uint8_t *) = {\n";
++    const std::uint32_t root = efu(kEsqrt, 0, 1), other = efu(kEsqrt, 0, 2), length = efu(kErleng, 0, 3);
++    const auto after = [](std::uint32_t first, unsigned cycles) {  // an EFU instruction and an MFP so many cycles later
++        std::vector<std::uint32_t> v(cycles + 1, nop);
++        v[0] = first;
++        v[cycles] = mfp(6);
++        return v;
++    };
++    const std::vector<std::uint32_t> tests[] = {
++        after(root, 1), after(root, 11), after(root, 12), after(length, 23), after(length, 24),
++        {root, waitp(), mfp(6)},
++        {root, other, mfp(6), waitp(), mfp(7)},
++        {root, waitp(), other, mfp(6), waitp(), mfp(7)},
++    };
++    int test = 0;
++    for (const auto &lower : tests) {
++        Program p{static_cast<std::uint64_t>(++test), 0, std::vector<std::uint8_t>(16384)};
++        const auto put = [&](unsigned pc, std::uint32_t lo, std::uint32_t hi = unop) {
++            std::memcpy(p.code.data() + pc, &lo, 4);
++            std::memcpy(p.code.data() + pc + 4, &hi, 4);
++        };
++        for (unsigned pc = 0; pc < 512; pc += 8) put(pc, nop);
++        for (unsigned i = 0; i < lower.size(); ++i) put(i * 8, lower[i]);
++        put(static_cast<unsigned>(lower.size()) * 8, nop, unop | end);
++        std::string name;
++        out << generate(p, name);
++        if (name.empty()) { std::fprintf(stderr, "test %d: not translated\n", test); return 1; }
++        table += "    " + name + ",\n";
++    }
++    out << table << "};\n" << R"(
++int main() {
++    struct Run { float first, second, p; const char *what; };
++    const Run runs[] = {
++        {0, 9, 2, "ESQRT, MFP: the old P; the new one is there at the end"},
++        {0, 9, 2, "ESQRT, MFP 11 cycles later: still the old one"},
++        {2, 9, 2, "ESQRT, MFP 12 cycles later: the new one"},
++        {0, 9, 0.25f, "ERLENG, MFP 23 cycles later: still the old one"},
++        {0.25f, 9, 0.25f, "ERLENG, MFP 24 cycles later: the new one"},
++        {2, 9, 2, "ESQRT, WAITP, MFP: the new one"},
++        {2, 4, 4, "ESQRT, ESQRT, MFP, WAITP, MFP: the first one, then the second"},
++        {2, 4, 4, "ESQRT, WAITP, ESQRT, MFP, WAITP, MFP: the first one, then the second"},
++    };
++    int failed = 0, fn = 0;
++    for (const Run &run : runs) {
++        Vu0Regs r;
++        std::memset(&r, 0, sizeof r);
++        const auto set = [&](int reg, int lane, float v) { std::memcpy(&r.vf[reg].w[lane], &v, 4); };
++        const auto get = [&](std::uint32_t w) { float v; std::memcpy(&v, &w, 4); return v; };
++        set(0, 3, 1), set(1, 0, 4), set(2, 0, 16), set(3, 2, 4), set(6, 0, 9), set(7, 0, 9);
++        static std::uint8_t mem[16384];
++        vu::g_hops = 0;
++        kFns[fn++](r, mem);
++        const float a = get(r.vf[6].w[0]), b = get(r.vf[7].w[0]), p = get(r.p);
++        const bool ok = a == run.first && b == run.second && p == run.p && !vu::g_hops;
++        failed += !ok;
++        std::printf("%s %s: %g %g, P %g, want %g %g, P %g\n", ok ? "ok  " : "FAIL", run.what, a, b, p, run.first, run.second, run.p);
++    }
++    std::printf("%s\n", failed ? "FAILED" : "all passed");
++    return failed ? 1 : 0;
++}
++)";
++    return 0;
++}
++'''
++
++import contextlib, os
++# VU_KEEP=<folder>: build there and keep the generated C++
++with (contextlib.nullcontext(os.environ['VU_KEEP']) if os.environ.get('VU_KEEP') else tempfile.TemporaryDirectory(prefix='vu-mfp-')) as tmp:
++    tmp = Path(tmp)
++    tmp.mkdir(parents=True, exist_ok=True)
++    (tmp / 'generator.cpp').write_text(GENERATOR)
++    base = [cxx, '-std=c++20', '-w', '-I' + str(root), '-I' + str(root / 'runtime/include')]
++    exe = '.exe' if sys.platform == 'win32' else ''
++    subprocess.run(base + ['-O1', str(tmp / 'generator.cpp'), str(root / 'runtime/src/vu_jit.cpp'), '-o', str(tmp / ('generator' + exe))], check=True)
++    subprocess.run([str(tmp / ('generator' + exe)), str(tmp / 'native.cpp')], check=True)
++    subprocess.run(base + ['-O1', str(tmp / 'native.cpp'), '-o', str(tmp / ('native' + exe))], check=True)
++    sys.exit(subprocess.run([str(tmp / ('native' + exe))]).returncode)

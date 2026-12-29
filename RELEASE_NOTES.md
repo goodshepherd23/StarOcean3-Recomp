@@ -1,3 +1,15 @@
+# v0.4.1
+
+Fixes faces and characters that looked wrong.
+
+- **Dark triangles on faces.** In some scenes, such as Fayt's talk with Sophia at the hotel, small dark triangles stood on faces, necks
+  and shoulders. The light near a lamp was worked out with the distance of the neighbouring point; it is now timed as on the PS2.
+- **Walk around as: hair and clothes.** Maria's hair stood on end and her coat was stiff, and Mirage's shorts, sleeves and braid were out
+  of place, because Fayt's motions moved them. They now hang and swing by themselves, for all five. A quick state made with v0.4.0
+  shows the right look after the next door to another area.
+
+**Updating:** run setup again with your two discs. Saves, settings and cheat choices are kept.
+
 # v0.4.0
 
 Walk around as Sophia, Maria, Cliff, Albel or Mirage.

@@ -1,0 +1,232 @@
+From 2717da5176e7b59c7041a0de0ab020bb2df698b3 Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 19:52:57 -0600
+Subject: [PATCH 11/11] Star Ocean 3: hair and clothes of the other characters
+ are no longer moved by Fayt's motions
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ runtime/src/walk_as.cpp | 55 ++++++++++++++++++++++++++++++++---------
+ runtime/src/walk_as.hpp |  2 ++
+ tests/walk_as_test.cpp  | 48 ++++++++++++++++++++++++++++++++---
+ 3 files changed, 90 insertions(+), 15 deletions(-)
+
+diff --git a/runtime/src/walk_as.cpp b/runtime/src/walk_as.cpp
+index 297b040..ed8db4d 100644
+--- a/runtime/src/walk_as.cpp
++++ b/runtime/src/walk_as.cpp
+@@ -2,7 +2,8 @@
+ //
+ // The player stays Fayt in everything the game knows of him: his object, motions, size against walls, voice and part in the story. Only
+ // the model he is drawn with is another one, taken from the player's own disc, where every party member has a field model with the same
+-// skeleton. It goes over the freshly unpacked model of Fayt just before the game builds its scene from it. The scene keeps pointers into
++// skeleton. Hair and clothes differ, and the game pairs motions with parts by name alone, so those parts get names of their own
++// (own_names). It goes over the freshly unpacked model of Fayt just before the game builds its scene from it. The scene keeps pointers into
+ // that memory, so a model in use is never changed: a new choice shows when the game next loads the player, which is after a battle, or at
+ // a door, where door_call() asks for it. A mark behind the exchanged model tells whose look a saved state has.
+ //
+@@ -136,15 +137,16 @@ std::uint32_t pointer(std::uint32_t v) {
+ 
+ bool in_field() { return ld32(0x001DD380) == 0x336F574Du && ld32(0x001DD384) == 1u; }
+ 
+-constexpr std::uint32_t kMark[3] = {0x6B6C6177u, 0x2D736120u, 0x334F5320u};  // "walk as- SO3", and who
++constexpr std::uint32_t kMark[3] = {0x6B6C6177u, 0x3A736120u, 0x334F5320u};  // "walk as: SO3", and who
++constexpr std::uint32_t kOldMark = 0x2D736120u;  // " as-": of v0.4.0, whose models did not have own_names
+ 
+-// Whose marks are in memory: 0 for none, -1 for different ones. They are always at a multiple of 16.
++// Whose marks are in memory: 0 for none, -1 for different ones or an old one. They are always at a multiple of 16.
+ int marks(bool erase) {
+     int who = 0;
+     for (std::uint32_t a = 0x100000u; a < kRamSize; a += 16) {
+-        if (ld32(a) != kMark[0] || ld32(a + 4) != kMark[1] || ld32(a + 8) != kMark[2]) continue;
++        if (ld32(a) != kMark[0] || (ld32(a + 4) != kMark[1] && ld32(a + 4) != kOldMark) || ld32(a + 8) != kMark[2]) continue;
+         const std::uint32_t w = ld32(a + 12);
+-        const int one = w && w < kCount ? static_cast<int>(w) : -1;
++        const int one = w && w < kCount && ld32(a + 4) == kMark[1] ? static_cast<int>(w) : -1;
+         who = !who || who == one ? one : -1;
+         if (erase) st32(a, 0);
+     }
+@@ -214,6 +216,26 @@ bool twin(Bytes &m, const char *of, const char *name) {
+     return false;
+ }
+ 
++// Fayt's motions find the parts they move by name alone. The bones of the body have the same names in every model and are meant to be moved,
++// but so do some of the loose parts (Dummy.., DummyBox.., and the "Bip01 .. 1" of a pony tail, in Japanese), which are his hair and jacket and
++// somebody else's hair, coat and pouches: Maria's hair stood on end. With another first letter such a part keeps the place it has in its own
++// model, which is that of the character's own standing pose, and the game's hair and cloth physics go on from there.
++int own_names(Bytes &m) {
++    Scene s;
++    if (!find_scene(m, s)) return 0;
++    int n = 0;
++    for (const std::size_t at : s.parts) {
++        if (le16(&m[at + 2]) != kPartName) continue;
++        std::uint8_t *const name = &m[at + kPartName];
++        const char *const text = reinterpret_cast<const char *>(name);
++        if (std::strncmp(text, "Dummy", 5) != 0 && std::strncmp(text, "DDummy", 6) != 0 && !(std::strncmp(text, "Bip01 ", 6) == 0 && name[6] >= 0x80)) continue;
++        name[0] = static_cast<std::uint8_t>(name[0] + 0x20);  // d, b
++        put32(name - 8, le32(name - 8) + 0x20);               // the sum of the letters
++        ++n;
++    }
++    return n;
++}
++
+ bool from_disc(int resource, std::uint32_t key, Bytes &out) {
+     std::uint32_t sector, sectors;
+     if (!find_resource(resource, sector, sectors)) return false;
+@@ -278,25 +300,35 @@ void scene_call(Cpu &c) {
+     const bool real = !snapshot::speculating();  // a predicted refresh is taken back afterwards
+     for (std::uint32_t who = 1; who < kCount; ++who) {
+         const std::uint32_t mark = at + (static_cast<std::uint32_t>(g_models[who].data.size() + 15) & ~15u);
+-        if (g_models[who].data.empty() || (at & 15u) || mark > kRamSize - 16u || ld32(mark) != kMark[0] || ld32(mark + 12) != who) continue;
++        if (g_models[who].data.empty() || (at & 15u) || mark > kRamSize - 16u || ld32(mark) != kMark[0] || ld32(mark + 4) != kMark[1] || ld32(mark + 12) != who) continue;
+         if (real) g_shown = static_cast<int>(who);  // the game uses the same memory again, so this look stays until the next door
+         return;
+     }
+-    if (g_shown) marks(true);
+-    if (real) g_shown = g_now;
+-    if (!g_now) return;
+-    for (int i = 0; i < 2; ++i) {
++    const int marked = g_shown ? marks(false) : 0;
++    const Bytes *fresh = nullptr;  // the model of Fayt that is there
++    for (int i = 0; i < 2 && !fresh && (g_now || marked < 0); ++i) {
+         const Bytes &own = model(g_fayt[i], kFayt[i], 0, "Fayt");
+         if (own.empty() || own.size() > kRamSize - at) continue;
+         bool same = true;
+         for (std::size_t j = 0; same && j + 4 <= own.size(); j += 4) same = ld32(at + static_cast<std::uint32_t>(j)) == le32(&own[j]);
+-        if (!same) continue;
++        if (same) fresh = &own;
++    }
++    if (marked < 0 && !fresh) {  // the same memory again, with a look nobody knows, or one of v0.4.0: he is loaded anew at the next door
++        if (real) g_shown = -1;
++        return;
++    }
++    if (marked) marks(true);
++    if (real) g_shown = g_now;
++    if (!g_now) return;
++    if (fresh) {
++        const Bytes &own = *fresh;
+         const Person &p = kPeople[g_now];
+         Bytes &other = g_models[g_now].data;
+         if (other.empty() && !model(g_models[g_now], p.resource, p.key, p.name).empty()) {
+             // The parts the game looks for on Fayt and some of the others lack: DOOR moves him while he opens a door (in his own models it
+             // is POS over again), LHAND01 is where scenes put things into his hand
+             twin(other, "POS", "DOOR"), twin(other, "LHAND", "LHAND01");
++            own_names(other);
+         }
+         if (other.empty() || other.size() > own.size()) return;
+         for (std::size_t j = 0; j + 4 <= other.size(); j += 4) st32(at + static_cast<std::uint32_t>(j), le32(&other[j]));
+@@ -307,7 +339,6 @@ void scene_call(Cpu &c) {
+             st32(mark + 12, static_cast<std::uint32_t>(g_now));
+         }
+         if (real) std::fprintf(stderr, "[walk as] the player is drawn as %s\n", p.name);
+-        return;
+     }
+ }
+ 
+diff --git a/runtime/src/walk_as.hpp b/runtime/src/walk_as.hpp
+index 7a969b0..f3ee897 100644
+--- a/runtime/src/walk_as.hpp
++++ b/runtime/src/walk_as.hpp
+@@ -41,6 +41,8 @@ bool unpack(const std::uint8_t *data, std::size_t size, std::vector<std::uint8_t
+ // Adds a twin of the named part `of` to a model's scene, under the same parent and with a name of its own. True when the part is there
+ // afterwards; the model is unchanged when not.
+ bool twin(std::vector<std::uint8_t> &model, const char *of, const char *name);
++// Gives the loose parts of a model (hair, coat, pouches) names no motion of Fayt's asks for, and says how many it renamed.
++int own_names(std::vector<std::uint8_t> &model);
+ using Load = bool (*)(int resource, std::uint32_t key, std::vector<std::uint8_t> &out);
+ bool from_disc(int resource, std::uint32_t key, std::vector<std::uint8_t> &out);  // the model with that key in a resource of the open disc
+ void load_for_test(Load from);         // instead of the disc
+diff --git a/tests/walk_as_test.cpp b/tests/walk_as_test.cpp
+index aa8a24a..5e16827 100644
+--- a/tests/walk_as_test.cpp
++++ b/tests/walk_as_test.cpp
+@@ -119,6 +119,21 @@ void doors() {
+     make(1071), scene(), st32(kData + 2800 + 12, 3), std::memcpy(g_ram + kData + 0x20000, g_ram + kData + 2800, 16), st32(kData + 0x20000 + 12, 4);
+     walk_as::after_load();
+     check(walk_as::g_shown == -1, "different marks: not known");
++    // v0.4.0 left another mark, and behind it a model whose hair and clothes still have the names Fayt's motions move
++    make(1071), walk_as::load_for_test(load), scene();
++    const std::uint32_t mark = kData + 2800;
++    check(ld32(mark) == 0x6B6C6177u, "the mark is where it is looked for");
++    st32(mark + 4, 0x2D736120u), st32(kData + 0x20000, 0);
++    walk_as::after_load();
++    check(walk_as::g_shown == -1, "a state of v0.4.0: she is loaded again at the next door");
++    door(0, 6);
++    check(ld8(kLoader + 0x45) == 7, "which asks for her");
++    scene();
++    check(walk_as::g_shown == -1, "the same old model again: still at the next door");
++    walk_as::load_for_test(load), scene();
++    check(walk_as::g_shown == -1, "also when her model has not been read yet");
++    make(1071), scene();
++    check(walk_as::g_shown == walk_as::sophia && ld32(mark + 4) != 0x2D736120u, "and then she is there with the new names");
+     walk_as::g_shown = 0;
+ }
+ 
+@@ -167,7 +182,7 @@ void packing() {
+ }
+ 
+ // A model whose scene has these parts: Root (children: Bip01, POS), Bip01 (LHAND), LHAND, POS
+-std::vector<std::uint8_t> with_scene() {
++std::vector<std::uint8_t> with_scene(const char *const (&names)[4] = {"Root", "Bip01", "LHAND", "POS"}) {
+     std::vector<std::uint8_t> v;
+     const auto w = [&](std::uint32_t x) { for (int i = 0; i < 4; ++i) v.push_back(static_cast<std::uint8_t>(x >> 8 * i)); };
+     w(0x43444E44), w(0x10), w(0), w(0x20), w(1), w(2), w(3), w(4);
+@@ -186,7 +201,7 @@ std::vector<std::uint8_t> with_scene() {
+         for (std::size_t i = 0; i < 16; ++i) v.push_back(static_cast<std::uint8_t>(i < std::strlen(name) ? name[i] : 0));
+         for (const std::uint32_t c : children) w(c);
+     };
+-    one("Root", {1, 3}), one("Bip01", {2}), one("LHAND", {}), one("POS", {});
++    one(names[0], {1, 3}), one(names[1], {2}), one(names[2], {}), one(names[3], {});
+     w(1);
+     while (v.size() % 16) v.push_back(0);
+     const std::uint32_t size = static_cast<std::uint32_t>(v.size() - chunk - 16);
+@@ -215,6 +230,32 @@ void twins() {
+     check(true, "a scene cut short anywhere");
+ }
+ 
++// Hair and clothes of the others must not have the names of Fayt's: his motions would move them
++void own_names() {
++    const char *const loose[] = {"Dummy21", "DummyBox01", "DDummyBox07", "Bip01 \xCE\xDF\xC6\xB0\xC3\xB0\xD9 1"};
++    std::vector<std::uint8_t> v = with_scene(loose);
++    const std::vector<std::uint8_t> before = v;
++    check(walk_as::own_names(v) == 4 && v.size() == before.size(), "all four get names of their own");
++    std::size_t at = 0x20 + 0x10 + 4 + 8 + 4 + 32 + 4 + 4 + 4, differ = 0;
++    for (int i = 0; i < 4; ++i) {
++        const char *now = reinterpret_cast<const char *>(&v[at + 0x8C]);
++        std::uint32_t sum = 0;
++        for (int k = 0; k < 16 && now[k]; ++k) sum += static_cast<std::uint8_t>(now[k]);
++        check(std::strncmp(now, loose[i], 16) != 0 && std::strncmp(now + 1, loose[i] + 1, 15) == 0, "only the first letter is another one");
++        check(word_of(v, at + 0x84) == sum && word_of(before, at + 0x84) != sum, "and the sum fits it");
++        at += word_of(v, at) & 0xFFFF;
++    }
++    for (std::size_t i = 0; i < v.size(); i += 4) differ += word_of(v, i) != word_of(before, i);
++    check(differ == 8, "nothing else changes");
++    check(walk_as::own_names(v) == 0, "once is enough");
++    for (const auto &kept : {with_scene(), with_scene({"Bip01 L Hand", "LHAND01", "DOOR", "RFINGER"}), with_scene({"Bip01 Head", "SpCdcCapsule01", "StepLeft01", "CORDkami01_3"})}) {
++        v = kept;
++        check(walk_as::own_names(v) == 0 && v == kept, "the body, hands, steps and the door keep theirs");
++    }
++    for (std::size_t n = 0; n < before.size(); n += 4) v.assign(before.begin(), before.begin() + static_cast<std::ptrdiff_t>(n)), walk_as::own_names(v);
++    check(true, "a scene cut short anywhere");
++}
++
+ void same_memory() {
+     walk_as::g_shown = 0;
+     walk_as::want(walk_as::maria), make(1071), scene();
+@@ -246,7 +287,7 @@ int main(int argc, char **argv) {
+         static const std::uint32_t kKeys[] = {0, 0, 0x64, 0xC8, 0x12C, 0x1F4, 0x384};
+         for (int i = 0; i < 7; ++i) {
+             std::vector<std::uint8_t> v;
+-            const bool ok = walk_as::from_disc(kFrom[i], kKeys[i], v) && walk_as::twin(v, "POS", "DOOR") && walk_as::twin(v, "LHAND", "LHAND01");
++            const bool ok = walk_as::from_disc(kFrom[i], kKeys[i], v) && walk_as::twin(v, "POS", "DOOR") && walk_as::twin(v, "LHAND", "LHAND01") && walk_as::own_names(v) >= 0;
+             std::uint32_t crc = ~0u;
+             for (const std::uint8_t b : v) {
+                 crc ^= b;
+@@ -263,6 +304,7 @@ int main(int argc, char **argv) {
+     read_ahead();
+     packing();
+     twins();
++    own_names();
+     same_memory();
+     words();
+     std::printf("walk as: %d checks, %d failed\n", g_checks, g_failed);
