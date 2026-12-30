@@ -166,6 +166,11 @@ Checked so far: see the release notes. The whole story has not been played throu
 Known: walking towards the camera in a few narrow hotel corridors shows the dark top of the ceiling. The corridor's own data has
 nothing that stops the camera there.
 
+## Questions and ideas
+
+Questions, ideas and screenshots are welcome in the [Discussions](https://github.com/goodshepherd23/StarOcean3-Recomp/discussions).
+For a bug, please open an [issue](https://github.com/goodshepherd23/StarOcean3-Recomp/issues).
+
 ## AI
 
 This port was mostly written with an AI assistant (Claude), and is labelled that way wherever it is listed.
