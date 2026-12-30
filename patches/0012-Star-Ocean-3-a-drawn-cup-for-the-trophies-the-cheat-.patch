@@ -1,0 +1,114 @@
+From 101d23afec415c8c6decd66a0f54ae4d42818426 Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 10:33:18 -0600
+Subject: [PATCH] Star Ocean 3: a drawn cup for the trophies the cheat fills
+ in, instead of a black picture
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ runtime/src/cheats.cpp | 60 +++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 56 insertions(+), 4 deletions(-)
+
+diff --git a/runtime/src/cheats.cpp b/runtime/src/cheats.cpp
+index 985983f..e19ec34 100644
+--- a/runtime/src/cheats.cpp
++++ b/runtime/src/cheats.cpp
+@@ -12,9 +12,11 @@
+ #include "ps2/system.hpp"
+ 
+ #include <algorithm>
++#include <array>
+ #include <atomic>
+ #include <bit>
+ #include <cctype>
++#include <cmath>
+ #include <cstdio>
+ #include <cstring>
+ 
+@@ -34,7 +36,7 @@ constexpr Info kInfo[kCount] = {
+     {"mp", "Infinite MP", "MP is filled up all the time in battle.", 2},
+     {"fury", "Infinite Fury", "The Fury gauge stays at 100% in battle.", 2},
+     {"enemy_hp", "Enemies start with 1 HP", "Ordinary fights only. Story and tutorial fights stay as is", 2},
+-    {"exp", "EXP per battle", "Multiplies the EXP of every enemy you beat.", 6},
++    {"exp", "EXP per battle", "Multiplies enemy EXP. Some early ones give only 1.", 6},
+     {"fol", "Fol per battle", "Multiplies the Fol of every enemy you beat.", 6},
+     {"max_fol", "Max Fol", "99,999,999 Fol. The money stays in your save.", 2},
+     {"items", "Infinite items", "Using an item does not use it up. Selling still does.", 2},
+@@ -520,7 +522,7 @@ void trophy_rewards() {
+ 
+ // --- the title's Battle Trophies page ---
+ 
+-// It has just read the player's collection from the card into memory. The missing trophies are filled in there, with an empty picture and
++// It has just read the player's collection from the card into memory. The missing trophies are filled in there, with a drawn picture and
+ // an invented date, and the bits are taken back when the page is left. The card's file is never written.
+ struct Page {
+     bool filled = false, done = false;  // done: this reading of the card was looked at
+@@ -551,8 +553,58 @@ bool picture_whole(std::uint32_t at) {
+     }
+     return c == want;
+ }
+-void put_picture(std::uint32_t at, std::uint32_t mark) {
++// A trophy's picture is what the screen showed when it was earned: 64 x 96 points in 32 shades of gold. For one that was not earned there is
++// no such moment, so a golden cup stands in for it, with the trophy's number on its foot.
++constexpr int kWide = 64, kHigh = 96;
++float cup_shade(float x, float y) {  // 0 to 31; x from the middle
++    const auto ring = [](float dx, float dy, float rx, float ry) { return std::sqrt(dx * dx / (rx * rx) + dy * dy / (ry * ry)); };
++    const auto metal = [](float across) {  // -1 to 1 over the width of a round part: a bright streak on the left, a faint one on the right
++        const float left = std::max(0.0f, 1.0f - std::abs(across + 0.4f) * 2.2f), right = std::max(0.0f, 1.0f - std::abs(across - 0.65f) * 4.0f);
++        return 12.0f + 7.0f * (1.0f - across * across) + 11.0f * left * left + 4.0f * right;
++    };
++    const float side = std::abs(x);
++    if (y >= 68 && y < 89 && side < 21) return y < 70 ? 21.0f : side > 19.5f || y >= 87.5f ? 9.0f : 6.0f;  // the foot, dark for the number
++    if (y >= 63 && y < 68 && side < 12 + (y - 63)) return metal(x / (12 + (y - 63)));
++    if (y >= 51 && y < 63) {
++        const float half = ring(0, y - 56, 1, 3.2f) < 1 ? 5.5f : 2.6f + std::max(0.0f, y - 59) * 1.6f;
++        if (side < half) return metal(x / half);
++    }
++    if (const float lip = ring(x, y - 17, 19, 4); lip < 1) return lip > 0.8f ? 27.0f : 7.0f + (y - 13) * 0.9f;  // a look into the bowl
++    if (y >= 17 && y < 53) {
++        const float down = (y - 17) / 36, half = 18.5f * std::sqrt(std::max(0.0f, 1 - down * down * down));
++        if (side < half) return metal(x / half) - 3.0f * down;
++    }
++    if (const float handle = ring(side - 19, y - 29, 9.5f, 10.5f); handle < 1 && handle > 0.66f) return x < 0 ? 22.0f : 16.0f;
++    return 2.0f + 8.0f * std::max(0.0f, 1.0f - ring(x, y - 36, 46, 56));  // a faint glow behind it
++}
++const std::array<std::uint8_t, kWide * kHigh> &cup() {
++    static const auto shades = [] {
++        std::array<std::uint8_t, kWide * kHigh> out{};
++        for (int y = 0; y < kHigh; ++y)
++            for (int x = 0; x < kWide; ++x) {
++                float sum = 0;
++                for (int k = 0; k < 16; ++k) sum += cup_shade(static_cast<float>(x) - 31.875f + 0.25f * static_cast<float>(k % 4), static_cast<float>(y) + 0.125f + 0.25f * static_cast<float>(k / 4));
++                out[static_cast<std::size_t>(y * kWide + x)] = static_cast<std::uint8_t>(std::clamp(sum / 16.0f + 0.5f, 0.0f, 31.0f));
++            }
++        return out;
++    }();
++    return shades;
++}
++
++void put_picture(std::uint32_t at, std::uint32_t mark, std::uint32_t number) {
+     std::uint32_t w[kWords] = {0, 0x12000000u, 0x03022700u, mark};  // 12:00:00 on 27 February 2003
++    static constexpr std::uint16_t kDigits[10] = {0x7B6F, 0x749A, 0x73E7, 0x79E7, 0x49ED, 0x79CF, 0x7BCF, 0x4927, 0x7BEF, 0x79EF};  // 3 x 5, from the top left
++    const std::array<std::uint8_t, kWide * kHigh> &shades = cup();
++    const std::uint32_t digits[3] = {number / 100 % 10, number / 10 % 10, number % 10};
++    for (int i = 0; i < kWide * kHigh; ++i) {
++        std::uint32_t shade = shades[static_cast<std::size_t>(i)];
++        const int x = i % kWide - 16, y = i / kWide - 72;  // the number: three digits of 9 x 15 points, 3 apart
++        if (x >= 0 && x < 33 && y >= 0 && y < 15 && x % 12 < 9 && (kDigits[digits[x / 12]] >> (y / 3 * 3 + x % 12 / 3) & 1)) shade = 28;
++        const int bit = 5 * i;
++        const std::uint64_t part = static_cast<std::uint64_t>(shade) << (bit % 32);
++        w[4 + bit / 32] |= static_cast<std::uint32_t>(part);
++        if (part >> 32) w[5 + bit / 32] |= static_cast<std::uint32_t>(part >> 32);
++    }
+     std::uint32_t c = 0x13129FDEu, k = 0x437312F8u;
+     for (std::uint32_t i = 1; i < kWords; ++i) c = (c << 1) + (w[i] ^ 0xFEFCFEFDu);
+     w[0] = c;
+@@ -604,7 +656,7 @@ void fill_page(std::uint32_t viewer) {
+             genuine += (ld32(pictures + i * kPicture + 12) ^ third) == mark;
+             continue;
+         }
+-        put_picture(pictures + i * kPicture, mark);
++        put_picture(pictures + i * kPicture, mark, i + 1);
+         st8(bits + i / 8, byte | bit);
+     }
+     st32(f + 0x1C, collection_sum(f, bits));

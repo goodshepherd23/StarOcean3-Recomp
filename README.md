@@ -143,6 +143,8 @@ line, Circle (or Esc) goes back.
 | Save anywhere | Card > Save works away from save points |
 | Item drops: always | Beaten enemies leave everything they can leave. A battle gives eight items at most, and nothing goes above 20 |
 | All trophy rewards | What the battle trophies unlock is there while this is on: Fully Active, the Universe and 4D difficulties, all colours, and the full trophy page with Music Mode. Your trophies and save files stay as they are |
+| Treasure on the map | The map marks every chest of the area, also where you have not been. Opened ones are blue. How much you have explored stays as it is |
+| Game time: always zero | The main menu and your saves say 0:00:00. The game's own clock goes on for what is timed. Saving with it on loses the save's old time for good |
 | Hauler obeys you | **On from the start.** Kirlsa Caverns: every hauler takes the side you press |
 | Stubborn haulers | The other way round: haulers may ignore or reverse your turns, as on the PS2. Turning one of the two on turns the other off |
 

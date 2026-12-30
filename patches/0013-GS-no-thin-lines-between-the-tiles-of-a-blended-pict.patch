@@ -1,0 +1,54 @@
+From 622c25cfc55006ddc1de40c26b95e509e1de2390 Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:26:50 -0600
+Subject: [PATCH 13/14] GS: no thin lines between the tiles of a blended
+ picture at higher resolutions (the map in Star Ocean 3)
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ .../pcsx2/GS/Renderers/HW/GSRendererHW.cpp    | 29 +++++++++++++++++--
+ 1 file changed, 27 insertions(+), 2 deletions(-)
+
+diff --git a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
+index 98483f2..fb5ccba 100644
+--- a/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
++++ b/pcsx2-gs/pcsx2/GS/Renderers/HW/GSRendererHW.cpp
+@@ -7967,8 +7967,33 @@ __ri void GSRendererHW::EmulateTextureSampler(const GSTextureCache::Target* rt,
+ 	                                            m_cached_ctx.CLAMP.MAXU, m_cached_ctx.TEX0.TW);
+ 	const bool redundant_wmt = IsRedundantClamp(m_cached_ctx.CLAMP.WMT, m_cached_ctx.CLAMP.MINV,
+ 	                                            m_cached_ctx.CLAMP.MAXV, m_cached_ctx.TEX0.TH);
+-	const u8 wms = EffectiveClamp(m_cached_ctx.CLAMP.WMS, !tex->m_target && (source_region.HasX() || redundant_wms));
+-	const u8 wmt = EffectiveClamp(m_cached_ctx.CLAMP.WMT, !tex->m_target && (source_region.HasY() || redundant_wmt));
++	u8 wms = EffectiveClamp(m_cached_ctx.CLAMP.WMS, !tex->m_target && (source_region.HasX() || redundant_wms));
++	u8 wmt = EffectiveClamp(m_cached_ctx.CLAMP.WMT, !tex->m_target && (source_region.HasY() || redundant_wmt));
++
++	// A sprite drawn 1:1 from texel centre to texel centre reads single texels at native resolution, the last one at the texture's edge at
++	// most. The points in between that a larger picture adds then blend the edge with the opposite side of a repeating texture: thin lines
++	// where a picture is put together from whole textures (the map in Star Ocean 3). Nothing here wraps on the console, so it is clamped.
++	// Only for blended ones with a palette: a video is made of tiles too, and the points in between are better left to it.
++	if (scale_rt > 1.0f && !tex->m_target && PRIM->ABE && GSLocalMemory::m_psm[m_cached_ctx.TEX0.PSM].pal > 0 && PRIM->FST && m_vt.m_primclass == GS_SPRITE_CLASS && m_vt.IsLinear() && m_index->tail >= 2 &&
++		(wms == CLAMP_REPEAT || wmt == CLAMP_REPEAT))
++	{
++		bool inside_x = wms == CLAMP_REPEAT, inside_y = wmt == CLAMP_REPEAT;
++		const int last_u = (16 << m_cached_ctx.TEX0.TW) + 8, last_v = (16 << m_cached_ctx.TEX0.TH) + 8;
++		const auto inside = [](int t0, int t1, int p0, int p1, int offset, int last) {
++			return t1 > t0 && t1 - t0 == p1 - p0 && ((p1 - offset) & 15) == 0 && t0 >= 8 && t1 <= last;
++		};
++		for (u32 i = 0; i + 1 < m_index->tail && (inside_x || inside_y); i += 2)
++		{
++			const GSVertex& v0 = m_vertex->buff[m_index->buff[i]];
++			const GSVertex& v1 = m_vertex->buff[m_index->buff[i + 1]];
++			inside_x = inside_x && inside(v0.U, v1.U, v0.XYZ.X, v1.XYZ.X, m_context->XYOFFSET.OFX, last_u);
++			inside_y = inside_y && inside(v0.V, v1.V, v0.XYZ.Y, v1.XYZ.Y, m_context->XYOFFSET.OFY, last_v);
++		}
++		if (inside_x)
++			wms = CLAMP_CLAMP;
++		if (inside_y)
++			wmt = CLAMP_CLAMP;
++	}
+ 	const bool complex_wms_wmt = !!((wms | wmt) & 2) || target_region;
+ 	GL_CACHE("HW: FST: %s WMS: %s [%s%s] WMT: %s [%s%s] Complex: %d TargetRegion: %d MINU: %d MAXU: %d MINV: %d MAXV: %d",
+ 		PRIM->FST ? "UV" : "STQ", clamp_modes[m_cached_ctx.CLAMP.WMS], redundant_wms ? "redundant," : "",
+-- 
+2.56.1.windows.2
+

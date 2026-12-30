@@ -1,0 +1,336 @@
+From dd8591acd276eebb3ee650d83bf1e3e803ad3b02 Mon Sep 17 00:00:00 2001
+From: goodshepherd23 <75592434+goodshepherd23@users.noreply.github.com>
+Date: Wed, 30 Dec 2026 13:26:51 -0600
+Subject: [PATCH 14/14] Star Ocean 3: two more cheats, treasure on the map and
+ a game time of zero
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ host/keymap.cpp          |  2 +-
+ host/main.cpp            |  2 +-
+ runtime/src/cheats.cpp   | 80 ++++++++++++++++++++++++++++++++++++++++
+ runtime/src/cheats.hpp   | 17 ++++++++-
+ runtime/src/dispatch.cpp |  6 ++-
+ tests/cheats_test.cpp    | 69 ++++++++++++++++++++++++++++++++++
+ 6 files changed, 171 insertions(+), 5 deletions(-)
+
+diff --git a/host/keymap.cpp b/host/keymap.cpp
+index 2403020..8dbe11c 100644
+--- a/host/keymap.cpp
++++ b/host/keymap.cpp
+@@ -758,7 +758,7 @@ std::string default_file_text() {
+         "# menu (F1) switches it while the game runs and writes it here. Without this line the game's own setting is used.\n"
+         "# widescreen = on\n"
+         "\n# Star Ocean 3's built-in cheats; the title's Cheats list and the quick menu (F1, Cheats) write them here. off, or some of these\n"
+-        "# with commas: hp, mp, fury, enemy_hp, exp x2 (to x32), fol x2 (to x32), max_fol, items, save, drops, trophies, stubborn_haulers\n"
++        "# with commas: hp, mp, fury, enemy_hp, exp x2 (to x32), fol x2 (to x32), max_fol, items, save, drops, trophies, treasure, game_time, stubborn_haulers\n"
+         "# (without the last one the haulers of the Kirlsa Caverns go where you steer).\n"
+         "# cheats = off\n"
+         "\n# The sound; the quick menu (F1, Sound) changes these while the game runs and writes them here. volume: 0 to 100 percent, 100 is\n"
+diff --git a/host/main.cpp b/host/main.cpp
+index 58e9c75..a394c2b 100644
+--- a/host/main.cpp
++++ b/host/main.cpp
+@@ -129,7 +129,7 @@ int usage() {
+                  "              [--press frame:button[+button][:frames]]... [--window] [--fullscreen]\n"
+                  "              [--save-state frame:file] [--load-state file|newest] [--quick-dir dir] [--widescreen] [--widescreen-patches file] [--patches file]\n"
+                  "              [--record file] [--no-record] [--replay file [--replay-continue]] [--rtc seconds] [--game-dir dir]\n"
+-                 "              [--cheats hp,mp,fury,enemy_hp,exp x4,fol x4,max_fol,items,save,drops,trophies,stubborn_haulers] [--shoulder-camera]\n"
++                 "              [--cheats hp,mp,fury,enemy_hp,exp x4,fol x4,max_fol,items,save,drops,trophies,treasure,game_time,stubborn_haulers] [--shoulder-camera]\n"
+                  "              [--walk-as sophia|maria|cliff|albel|mirage]\n");
+     return 2;
+ }
+diff --git a/runtime/src/cheats.cpp b/runtime/src/cheats.cpp
+index e19ec34..8b53b38 100644
+--- a/runtime/src/cheats.cpp
++++ b/runtime/src/cheats.cpp
+@@ -9,6 +9,7 @@
+ #include "ps2/disc.hpp"
+ #include "ps2/generated.hpp"
+ #include "ps2/memory.hpp"
++#include "ps2/snapshot.hpp"
+ #include "ps2/system.hpp"
+ 
+ #include <algorithm>
+@@ -19,11 +20,14 @@
+ #include <cmath>
+ #include <cstdio>
+ #include <cstring>
++#include <vector>
+ 
+ namespace ps2::cheats {
+ 
+ bool g_keep_items = false;
+ bool g_locked = false;
++bool g_treasure = false;
++bool g_no_time = false;
+ 
+ namespace {
+ 
+@@ -43,6 +47,8 @@ constexpr Info kInfo[kCount] = {
+     {"save", "Save anywhere", "Opens Save in the menu. Keep a second save as well.", 2},
+     {"drops", "Item drops: always", "Every beaten enemy that carries an item drops it.", 2},
+     {"trophies", "All trophy rewards", "What the trophies unlock, while on. Saves keep your own.", 2},
++    {"treasure", "Treasure on the map", "The map shows every chest of the area. Opened ones are blue.", 2},
++    {"game_time", "Game time: always zero", "The menu and your saves say 0:00:00. A save loses its old time.", 2},
+     {"hauler_obeys", "Hauler obeys you", "Kirlsa Caverns: every hauler takes the side you press.", 2},
+     {"stubborn_haulers", "Stubborn haulers", "Kirlsa Caverns: haulers may ignore or reverse your turns, as on the PS2.", 2},
+ };
+@@ -206,6 +212,59 @@ void save_anywhere() {
+     if (manager && ld32(manager) == 0x0015B020u) st8(manager + 0x88, 1);
+ }
+ 
++// --- treasure on the map ---
++// The game can mark chests on its map by itself: an item does it for 1800 refreshes, in the cells the player has been to. Only while the
++// markers are drawn the item's time is made to run, and the chests' cells to be known; the map's picture is drawn before that, and right
++// behind it everything is as it was. So neither the picture, the percentage nor a save ever has any of it.
++
++constexpr std::uint32_t kItemTime = 0x1B4, kCells = 0x588, kCellBytes = 0xC000, kChest = 0x200;
++
++struct Borrowed {
++    std::uint32_t values = 0, time = 0;  // the game's values, 0: nothing is borrowed; what the item's time was
++    std::vector<std::uint32_t> cells;    // the ones that were not known
++};
++Borrowed g_borrowed[2];  // [1]: in a predicted refresh, whose memory is taken back afterwards
++
++void give_back(Borrowed &b) {
++    if (b.values) {
++        st32(b.values + kItemTime, b.time);
++        for (const std::uint32_t cell : b.cells) st8(b.values + kCells + cell / 8, static_cast<std::uint8_t>(ld8(b.values + kCells + cell / 8) & ~(1u << (cell & 7))));
++    }
++    b.values = 0;
++    b.cells.clear();
++}
++
++void lend(Borrowed &b, std::uint32_t window) {
++    if (module() != kField || ld32(0x0024EDD0) != 0x27BDFF10u || ld32(0x0024EEB0) != 0x0C047C50u || ld32(0x0024F3AC) != 0x8C4301B4u || ld32(0x00251594) != 0x0C047E18u) return;
++    const std::uint32_t values = resident(4, kCells + kCellBytes), map = pointer(ld32(window + 0x11C), 0x40), root = pointer(ld32(0x001B6430), 4);
++    const std::uint32_t context = root ? pointer(ld32(root), 0x20) : 0, list = context ? pointer(ld32(context + 4), 0x10) : 0;
++    const std::uint32_t loader = context ? pointer(ld32(context + 8), 0xBC) : 0;
++    if (!values || !map || !list || !loader || ld32(loader + 0xB8) >= 0x1000u) return;
++    b.values = values;
++    b.time = ld32(values + kItemTime);
++    if (static_cast<std::int32_t>(b.time) <= 0) st32(values + kItemTime, 1);
++    if (!(ld16(map + 0x14) & 1)) return;  // a map that shows everything from the start
++    const std::uint32_t first = ld32(0x00303CB0 + 20 * ld32(loader + 0xB8) + 4), count = ld32(0x00303CB0 + 20 * ld32(loader + 0xB8) + 8);
++    const int width = static_cast<std::int16_t>(ld16(map + 8)), height = static_cast<std::int16_t>(ld16(map + 10));
++    std::uint32_t node = pointer(ld32(list + 8), 0x80);
++    for (int i = 0; i < 2000 && node && node != list; ++i, node = pointer(ld32(node + 8), 0x80)) {
++        if (!(ld32(node + 0x78) & kChest)) continue;
++        float at[2];  // x and z on the map
++        for (int k = 0; k < 2; ++k) {
++            at[k] = 0;
++            for (std::uint32_t j = 0; j < 4; ++j) at[k] += f32(node + 0x20 + 4 * j) * f32(window + 0xA0 + 16 * j + 8 * static_cast<std::uint32_t>(k));
++        }
++        const float x = static_cast<std::int16_t>(ld16(map + 12)) + at[0] / 19.53125f, y = static_cast<std::int16_t>(ld16(map + 14)) - at[1] / 19.53125f;
++        if (!(x >= 0 && x < static_cast<float>(width) && y >= 0 && y < static_cast<float>(height))) continue;
++        const std::uint32_t cell = static_cast<std::uint32_t>(static_cast<int>(x) / 16 + width / 16 * (static_cast<int>(y) / 16));
++        if (cell >= count || first + cell >= 8 * kCellBytes) continue;
++        const std::uint32_t byte = values + kCells + (first + cell) / 8, bit = 1u << ((first + cell) & 7);
++        if (ld8(byte) & bit) continue;
++        st8(byte, static_cast<std::uint8_t>(ld8(byte) | bit));
++        b.cells.push_back(first + cell);
++    }
++}
++
+ // --- the haulers of the Kirlsa Caverns ---
+ 
+ // Only the steady one of the five goes where it is told: the ill-natured one takes the other side, the carefree one knows only the right,
+@@ -888,6 +947,8 @@ void vblank() {
+     trophy_page();
+     trophy_rewards();
+     steer_hauler();
++    g_no_time = g_now[game_time] != 0;
++    g_treasure = g_now[treasure] != 0 || g_borrowed[0].values != 0;
+ }
+ 
+ void battle(bool speculating) {
+@@ -912,6 +973,7 @@ void after_load(bool active_taken) {
+     g_title = {};
+     g_unlocks = {};
+     g_page = {};
++    g_borrowed[0] = g_borrowed[1] = {};
+     g_pad_known = false;
+     g_swallowed = 0;
+     scale_rewards(true);
+@@ -922,6 +984,7 @@ bool state_saving(bool begins) {
+     if (begins) {
+         again = false;
+         if (!g_available) return false;
++        give_back(g_borrowed[0]);  // (one picture's map may then lack a marker)
+         empty_page();  // (the page then counts the player's own; the state has no way to take them back later)
+         const std::uint32_t s = g_unlocks.covered ? resident(1, 0x1C8) : 0;
+         if (!s || s != g_unlocks.base || !unlocks_whole(s) || !std::equal(kAll, kAll + 4, g_ram + s + kUnlocks)) {
+@@ -949,6 +1012,23 @@ bool keep_item_call(Cpu &c) {
+     return true;
+ }
+ 
++bool play_time_call(Cpu &c) {
++    const std::uint32_t ra = c.r[31].w[0];  // the main menu, the save's heading, its icon's text, its contents
++    if (ra != 0x002637D0u && ra != 0x00263B08u && ra != 0x002F0FD8u && ra != 0x002F1650u) return false;
++    if (module() != kField || ld32(ra - 8) != 0x0C0477DCu) return false;
++    set32(c.r[2], 0u);
++    c.pc = ra;
++    return true;
++}
++
++void map_markers_call(Cpu &c, bool begins) {
++    const bool guess = snapshot::speculating();
++    Borrowed &b = g_borrowed[guess];
++    if (guess && begins) b = {};
++    give_back(b);
++    if (begins && g_now[treasure]) lend(b, c.r[20].w[0] & 0x1FFFFFFFu);
++}
++
+ void enable_title() { g_title_on = true; }
+ 
+ void title(Pad &pad, bool &apply) {
+diff --git a/runtime/src/cheats.hpp b/runtime/src/cheats.hpp
+index 1c6939f..5fff228 100644
+--- a/runtime/src/cheats.hpp
++++ b/runtime/src/cheats.hpp
+@@ -8,7 +8,7 @@
+ // Built-in cheats for Star Ocean: Till the End of Time, see cheats.cpp.
+ namespace ps2::cheats {
+ 
+-enum Id { hp, mp, fury, enemy_hp, exp, fol, max_fol, items, save, drops, trophies, hauler_obeys, stubborn_haulers, kCount };
++enum Id { hp, mp, fury, enemy_hp, exp, fol, max_fol, items, save, drops, trophies, treasure, game_time, hauler_obeys, stubborn_haulers, kCount };
+ 
+ bool setup();             // before the game starts, with its disc open; false: another game, and then nothing here does anything
+ bool setup_for_test();    // as if the disc were there
+@@ -35,6 +35,21 @@ bool keep_item_call(Cpu &c);             // out of line: is this call the use of
+ // The game is about to call the function that takes an item away. True: the call was answered here and must not run.
+ inline bool keep_item(Cpu &c, std::uint32_t pc) { return pc == 0x0040C9F0u && g_keep_items && keep_item_call(c); }
+ 
++extern bool g_treasure;                  // chests on the map: switched on, or something borrowed is still to be given back
++void map_markers_call(Cpu &c, bool begins);  // out of line
++// The game's function that draws the markers on the map has just begun (its first call), or is behind it (the next one its caller makes).
++inline void map_markers(Cpu &c, std::uint32_t pc) {
++    if ((pc == 0x0011F140u || pc == 0x0011F860u) && g_treasure) [[unlikely]] {
++        const std::uint32_t ra = c.r[31].w[0];
++        if (pc == 0x0011F140u ? ra == 0x0024EEB8u : ra == 0x0025159Cu) map_markers_call(c, pc == 0x0011F140u);
++    }
++}
++
++extern bool g_no_time;
++bool play_time_call(Cpu &c);             // out of line: is the play time asked for to show or save it?
++// The game reads its play time. True: it was told zero and the function must not run. The clock itself goes on, battles and scripts time by it.
++inline bool play_time(Cpu &c, std::uint32_t pc) { return pc == 0x0011DF70u && g_no_time && play_time_call(c); }
++
+ // The title screen's fourth entry. The runtime moves the selection and the hand; the window draws the word and opens the list.
+ struct Pad {
+     std::uint16_t buttons = 0;
+diff --git a/runtime/src/dispatch.cpp b/runtime/src/dispatch.cpp
+index bfee51b..c8418a5 100644
+--- a/runtime/src/dispatch.cpp
++++ b/runtime/src/dispatch.cpp
+@@ -639,7 +639,8 @@ void call_quiet(Cpu &c, std::uint32_t target, std::uint32_t depth) {
+         c.pc = target;
+         return;
+     }
+-    if (cheats::keep_item(c, target)) [[unlikely]] return;
++    if (cheats::keep_item(c, target) || cheats::play_time(c, target)) [[unlikely]] return;
++    cheats::map_markers(c, target);
+     camera::view(c, target);
+     walk_as::scene(c, target);
+     walk_as::door(c, target);
+@@ -696,7 +697,8 @@ void dispatch(Cpu &c, std::uint32_t entry, std::uint32_t depth) {
+     const std::uint32_t pc = c.pc;
+     if (pc & kUnwind) return;
+     if (pc == kHandlerReturn || pc == kIdle) return;
+-    if (cheats::keep_item(c, pc)) [[unlikely]] return;
++    if (cheats::keep_item(c, pc) || cheats::play_time(c, pc)) [[unlikely]] return;
++    cheats::map_markers(c, pc);
+     camera::view(c, pc);
+     walk_as::scene(c, pc);
+     walk_as::door(c, pc);
+diff --git a/tests/cheats_test.cpp b/tests/cheats_test.cpp
+index 53ed2d2..55a8132 100644
+--- a/tests/cheats_test.cpp
++++ b/tests/cheats_test.cpp
+@@ -699,6 +699,74 @@ void hauler() {
+ 
+ }
+ 
++// The marks for the chests, and the play time: a map of 64x64 pixels with 16 cells, chests in cells 0, 5 and (known already) 10.
++void map_and_time() {
++    std::memset(g_ram, 0, kRamSize);
++    constexpr std::uint32_t kValues = 0x620000, kWindow = 0x630000, kMap = 0x631000, kList = 0x602000, kLoader = 0x603000, kFirst = 178688;
++    words({{0x1DD380, 0x336F574D}, {0x1DD384, 1}, {0x1CA210 + 12, kValues}, {0x1CA250 + 12, 4}, {0x1B6430, 0x600000}, {0x600000, 0x601000}, {0x601004, kList}, {0x601008, kLoader},
++           {kLoader + 0xB8, 0x16A}, {0x303CB0 + 20 * 0x16A + 4, kFirst}, {0x303CB0 + 20 * 0x16A + 8, 16}, {kWindow + 0x11C, kMap}, {kMap + 8, 64 | 64 << 16}, {kMap + 0x14, 1},
++           {0x24EDD0, 0x27BDFF10}, {0x24EEB0, 0x0C047C50}, {0x24F3AC, 0x8C4301B4}, {0x251594, 0x0C047E18}});
++    const auto put = [](std::uint32_t a, float f) { std::uint32_t v; std::memcpy(&v, &f, 4); st32(a, v); };
++    for (std::uint32_t i = 0; i < 4; ++i) put(kWindow + 0xA0 + 20 * i, 1);
++    std::uint32_t last = kList;
++    const auto actor = [&](std::uint32_t at, std::uint32_t type, float x, float z) {
++        st32(last + 8, at), st32(at + 8, kList), st32(at + 0x78, type), put(at + 0x20, x), put(at + 0x28, z), put(at + 0x2C, 1), last = at;
++    };
++    actor(0x640000, 0x1F, 900, -900);
++    actor(0x641000, 0x200, 8 * 19.53125f, -8 * 19.53125f);
++    actor(0x642000, 0x10E03, 24 * 19.53125f, -24 * 19.53125f);
++    actor(0x643000, 0x200, 40 * 19.53125f, -40 * 19.53125f);
++    actor(0x644000, 0x200, 4000, -200);  // beside the map
++    const std::uint32_t cells = kValues + 0x588 + kFirst / 8;
++    st16(cells, 0x0400);
++    Cpu c{};
++    const auto call = [&](std::uint32_t pc, std::uint32_t ra) { c.r[31].w[0] = ra, c.r[20].w[0] = kWindow, cheats::map_markers(c, pc); };
++    const auto begin = [&] { call(0x11F140, 0x24EEB8); };
++    const auto end = [&] { call(0x11F860, 0x25159C); };
++    const auto as_it_was = [&] { return ld16(cells) == 0x0400 && ld32(kValues + 0x1B4) == 0; };
++    set("off"), frame(), begin();
++    check(as_it_was(), "treasure off: nothing is touched");
++    end(), set("treasure"), frame();
++    call(0x11F140, 0x250F5C);
++    check(as_it_was(), "a call from elsewhere is not it");
++    begin();
++    check(ld32(kValues + 0x1B4) == 1 && ld16(cells) == 0x0421, "while the markers are drawn the chests' cells are known");
++    end();
++    check(as_it_was(), "and right behind it all is as it was");
++    begin(), begin(), end();
++    check(as_it_was(), "drawn twice");
++    begin(), frame();
++    check(ld16(cells) == 0x0421, "a refresh in between leaves the marks");
++    cheats::state_saving(true), cheats::state_saving(false);
++    check(as_it_was(), "a save state never has them");
++    end(), st32(kValues + 0x1B4, 1500), begin();
++    const bool runs = ld32(kValues + 0x1B4) == 1500;
++    end();
++    check(runs && ld32(kValues + 0x1B4) == 1500, "the item's own time runs on");
++    st32(kValues + 0x1B4, 0), st32(kMap + 0x14, 0), begin();
++    check(ld16(cells) == 0x0400 && ld32(kValues + 0x1B4) == 1, "a map that is all shown needs no cells");
++    set("off"), frame(), end(), begin();
++    check(as_it_was(), "switched off in between");
++    set("treasure"), frame(), st32(kMap + 0x14, 1), st32(0x24F3AC, 0), begin();
++    check(as_it_was(), "another program there: hands off");
++    end();
++
++    const auto time = [&](std::uint32_t ra) { c.r[31].w[0] = ra, c.r[2].w[0] = 7, c.pc = 0x11DF70; return cheats::play_time(c, 0x11DF70) && c.r[2].w[0] == 0 && c.pc == ra; };
++    const std::uint32_t shown[] = {0x2637D0, 0x263B08, 0x2F0FD8, 0x2F1650};
++    for (const std::uint32_t ra : shown) st32(ra - 8, 0x0C0477DC);
++    st32(0x21CED0, 0x0C0477DC);
++    set("off"), frame();
++    check(!time(0x2637D0), "game time off");
++    set("game_time"), frame();
++    bool all = true;
++    for (const std::uint32_t ra : shown) all = all && time(ra);
++    check(all, "shown and saved as zero");
++    check(!time(0x21CED8) && c.r[2].w[0] == 7, "a script still gets the clock");
++    st32(0x1DD384, 2);
++    check(!time(0x2637D0), "and so does a battle");
++    set("off"), frame();
++}
++
+ int main() {
+     if (!cheats::setup_for_test()) return 1;
+     settings();
+@@ -710,6 +778,7 @@ int main() {
+     drops();
+     trophies();
+     hauler();
++    map_and_time();
+     std::printf("cheats: %d checks, %d failed\n", g_checks, g_failed);
+     return g_failed != 0;
+ }
+-- 
+2.56.1.windows.2
+
