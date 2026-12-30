@@ -14,7 +14,8 @@ This port adds, as patches in `patches/`:
 - **A large speed-up in 3D scenes**: vector programs that start in a branch's delay slot now stay in compiled code.
 - **More patience when saving a state** while a virus scanner still holds the last one.
 - **Built-in cheats**, written in C++: a fourth title entry, *Cheats*, opens a list. Everything is off until you turn it on, except the
-  haulers' steering (below).
+  haulers' steering (below). New: *Treasure on the map* marks every chest of the area, and *Game time: always zero* keeps the clock in
+  the menu and in your saves at 0:00:00.
 - **Soft press**: a key for the few places where the PS2 felt how hard a button was pressed.
 - **Haulers that obey**: in the Kirlsa Caverns every hauler turns to the side you press. The original's stubborn ones can be switched
   back on.
@@ -132,6 +133,8 @@ else, the key stays yours and *Soft press* has none until you choose one.
 
 Choose **Cheats** on the title, beside Battle Trophies, or press **F1** while playing and open Cheats. Left and right change a
 line, Circle (or Esc) goes back.
+
+![The map before and now, and with the chests marked](https://raw.githubusercontent.com/goodshepherd23/StarOcean3-Recomp/main/docs/pictures/map.jpg)
 
 | Line | What it does |
 | --- | --- |
