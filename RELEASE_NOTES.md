@@ -1,3 +1,22 @@
+# v0.5.1
+
+A clean map, treasure on it, and two fixes.
+
+- **Lines on the map.** From 2x resolution on, thin lines crossed the map where its tiles meet. They are gone.
+- **New cheat: Treasure on the map.** Marks every chest of the area, also where you have not been yet. Unopened ones blink pale, opened ones
+  are blue. How much of the map you have explored stays as it is.
+- **New cheat: Game time: always zero.** The main menu and your saves say 0:00:00. Saving with it on loses that save's old play time for
+  good, so use a second slot if you want to keep it.
+- **Trophy page.** With *All trophy rewards* on, trophies you have not earned yourself showed a black picture. They now show a cup with
+  the trophy's number.
+
+Both cheats are off until you turn them on, under *Cheats* on the title or in the F1 menu.
+
+**Updating:** run setup again with your two discs. Saves, settings and cheat choices are kept.
+
+**Which file?** `StarOcean3-Recomp-v0.5.1-windows-x64.zip` is the usual download. `StarOcean3-App-v0.5.1-tool.zip` is the same with the
+ready-made C++ setup app, which has not changed since v0.5.0.
+
 # v0.5.0
 
 HD textures, and a setup window.
