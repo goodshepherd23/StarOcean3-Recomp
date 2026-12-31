@@ -1,3 +1,24 @@
+# v0.6.0
+
+Fast travel, as an experiment.
+
+- **Fast travel between save points.** Press F1, open *Fast travel* and turn it on. Every save point you stand at on Elicoor II is then
+  added to a list, and from one save point you can go straight to another. It covers 29 save points in towns and dungeons. Other planets
+  and ships are left out.
+- **Kept in step with the story.** Until Albel joins you, only save points you have used since the story last moved on can be chosen.
+  After that, everything on your list is open.
+- **Every save has its own list.** Older versions can still load these saves.
+
+It is off until you turn it on. Travelling to all 29 places, saving and loading afterwards, and both discs worked in test runs. **It has
+not been tested in a real playthrough**, so keep a second save from before you travel.
+
+Thanks to gearbear49 for the idea.
+
+**Updating:** run setup again with your two discs. Saves, settings and cheat choices are kept.
+
+**Which file?** `StarOcean3-Recomp-v0.6.0-windows-x64.zip` is the usual download. `StarOcean3-App-v0.6.0-tool.zip` is the same with the
+ready-made C++ setup app, which has not changed since v0.5.0.
+
 # v0.5.1
 
 A clean map, treasure on it, and two fixes.

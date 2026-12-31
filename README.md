@@ -22,6 +22,7 @@ This port adds, as patches in `patches/`:
 - **Over-the-shoulder camera** for exploring, off until you turn it on.
 - **Walk around as** Sophia, Maria, Cliff, Albel or Mirage in towns and dungeons.
 - **HD textures**: a folder for texture packs made for PCSX2. No pack is included.
+- **Fast travel** (new, experimental): from one save point to another on Elicoor II, off until you turn it on.
 
 ## Play
 
@@ -97,6 +98,25 @@ then has that look. The models come from your own disc.
 - A state saved with **F5** keeps the look it was saved with until the next door. Normal saves are not affected.
 
 The choice is kept in `data\saves\keys.ini`.
+
+## Fast travel
+
+![The list of save points in the F1 menu, and the arrival in the Irisa Fields](https://raw.githubusercontent.com/goodshepherd23/StarOcean3-Recomp/main/docs/pictures/travel.jpg)
+
+Press **F1**, open *Fast travel* and turn it on. From then on, every save point you stand at on Elicoor II is added to the list. To
+travel, stand at a save point, open the list and choose another one.
+
+- It covers the 29 save points in the towns and dungeons of Elicoor II. Other planets and ships are left out.
+- Until Albel joins you, only save points you have used since the story last moved on can be chosen. The others are grey. After that,
+  everything on your list is open.
+- You arrive where you stood when you used that save point. If a scene is due there, it plays, as if you had walked in.
+- Every save file has its own list. A save from an older version starts with an empty one. Older versions can still load your saves.
+
+**This is new and has not been tested through the whole story.** Travelling to all 29 places worked in test runs, but not yet in a real
+playthrough. Keep a second save from before you travel. If a place looks wrong or the story gets stuck, load that one and please open an
+[issue](https://github.com/goodshepherd23/StarOcean3-Recomp/issues) saying from where to where you went.
+
+The switch is kept in `data\saves\keys.ini`.
 
 ## HD textures
 
